@@ -1,0 +1,456 @@
+diff --git a/meson.build b/meson.build
+index 6c0d678fd..c47d47d55 100644
+--- a/meson.build
++++ b/meson.build
+@@ -983,6 +983,7 @@ _noctalia_sources = files(
+   'src/theme/community_palettes.cpp',
+   'src/theme/community_templates.cpp',
+   'src/theme/custom_palettes.cpp',
++  'src/theme/external_palettes.cpp',
+   'src/theme/fixed_palette.cpp',
+   'src/theme/fixed_palette_json.cpp',
+   'src/theme/template_apply_service.cpp',
+diff --git a/src/config/config_overrides.cpp b/src/config/config_overrides.cpp
+index c78354647..d58b43e89 100644
+--- a/src/config/config_overrides.cpp
++++ b/src/config/config_overrides.cpp
+@@ -11,6 +11,7 @@
+ #include "shell/settings/widget_settings_registry.h"
+ #include "theme/builtin_palettes.h"
+ #include "theme/custom_palettes.h"
++#include "theme/external_palettes.h"
+ #include "theme/scheme.h"
+ #include "util/file_utils.h"
+ #include "util/string_utils.h"
+@@ -1095,7 +1096,7 @@ bool ConfigService::setThemeColorScheme(PaletteSource source, std::string_view v
+ 
+   switch (source) {
+   case PaletteSource::Builtin:
+-    if (noctalia::theme::findBuiltinPalette(value) == nullptr) {
++    if (noctalia::theme::findAnyBuiltinPalette(value) == nullptr) {
+       return false;
+     }
+     break;
+diff --git a/src/config/config_service.cpp b/src/config/config_service.cpp
+index b3fe7683c..fab75ce73 100644
+--- a/src/config/config_service.cpp
++++ b/src/config/config_service.cpp
+@@ -24,6 +24,7 @@
+ #include "shell/settings/widget_settings_registry.h"
+ #include "system/distro_info.h"
+ #include "system/hardware_info.h"
++#include "theme/external_palettes.h"
+ #include "util/file_utils.h"
+ #include "util/string_utils.h"
+ #include "wayland/wayland_connection.h"
+@@ -1709,6 +1710,7 @@ void ConfigService::loadAll() {
+     setConfigParseError(m_overridesParseError);
+     m_configTable = std::make_shared<const toml::table>(config_export::serialize(m_config));
+     refreshIncludeWatches();
++    noctalia::theme::setExternalBuiltinPaletteDirs(m_config.theme.builtinPaletteDirs);
+     return;
+   }
+ 
+@@ -1796,6 +1798,7 @@ void ConfigService::loadAll() {
+   refreshIncludeWatches();
+ 
+   m_configTable = std::make_shared<const toml::table>(config_export::serialize(m_config));
++  noctalia::theme::setExternalBuiltinPaletteDirs(m_config.theme.builtinPaletteDirs);
+ }
+ 
+ void ConfigService::parseConfigTable(
+diff --git a/src/config/config_types.h b/src/config/config_types.h
+index 6cc832bec..7578ad68d 100644
+--- a/src/config/config_types.h
++++ b/src/config/config_types.h
+@@ -1879,6 +1879,11 @@ struct ThemeConfig {
+   std::string communityPalette = "Oxocarbon";
+   std::string customPalette;
+   std::string wallpaperScheme = "m3-content";
++  // Directories scanned for extra "built-in" palettes (pywal-style colorscheme JSON).
++  // Empty by default in upstream; this build seeds the user's pywal dark schemes folder.
++  std::vector<std::string> builtinPaletteDirs = {
++      "/home/atego/Linux_Config/dotfiles/config-wal/.config/wal/colorschemes/dark",
++  };
+   ThemeMode mode = ThemeMode::Dark;
+   ShellThemeMode shellMode = ShellThemeMode::Follow;
+   bool pureBlackDark = false;
+diff --git a/src/config/schema/config_schema_theme.cpp b/src/config/schema/config_schema_theme.cpp
+index 1e14c5f2f..4f08478e2 100644
+--- a/src/config/schema/config_schema_theme.cpp
++++ b/src/config/schema/config_schema_theme.cpp
+@@ -269,6 +269,7 @@ namespace noctalia::config::schema {
+         field(&ThemeConfig::communityPalette, "community_palette"),
+         field(&ThemeConfig::customPalette, "custom_palette"),
+         field(&ThemeConfig::wallpaperScheme, "wallpaper_scheme"),
++        field(&ThemeConfig::builtinPaletteDirs, "builtin_palette_dirs"),
+         enumField(&ThemeConfig::mode, "mode", kThemeModes),
+         enumField(&ThemeConfig::shellMode, "shell_mode", kShellThemeModes),
+         field(&ThemeConfig::pureBlackDark, "pure_black_dark"),
+diff --git a/src/shell/settings/settings_registry_appearance.cpp b/src/shell/settings/settings_registry_appearance.cpp
+index 8e67db853..265a5b515 100644
+--- a/src/shell/settings/settings_registry_appearance.cpp
++++ b/src/shell/settings/settings_registry_appearance.cpp
+@@ -11,6 +11,7 @@
+ #include "shell/wallpaper/wallpaper_paths.h"
+ #include "theme/builtin_palettes.h"
+ #include "theme/builtin_templates.h"
++#include "theme/external_palettes.h"
+ #include "ui/palette.h"
+ #include "ui/style.h"
+ #include "util/file_utils.h"
+@@ -30,8 +31,8 @@ namespace settings::registry {
+ 
+     SelectSetting builtinPaletteSelect(std::string_view selected, ThemeMode mode) {
+       std::vector<SelectOption> opts;
+-      opts.reserve(noctalia::theme::builtinPalettes().size());
+-      for (const auto& palette : noctalia::theme::builtinPalettes()) {
++      opts.reserve(noctalia::theme::allBuiltinPalettes().size());
++      for (const auto& palette : noctalia::theme::allBuiltinPalettes()) {
+         opts.push_back(
+             SelectOption{
+                 .value = std::string(palette.name),
+diff --git a/src/shell/setup_wizard/setup_wizard_panel.cpp b/src/shell/setup_wizard/setup_wizard_panel.cpp
+index c21cd746b..389c3cd74 100644
+--- a/src/shell/setup_wizard/setup_wizard_panel.cpp
++++ b/src/shell/setup_wizard/setup_wizard_panel.cpp
+@@ -9,6 +9,7 @@
+ #include "shell/panel/panel_manager.h"
+ #include "system/directory_scanner.h"
+ #include "theme/builtin_palettes.h"
++#include "theme/external_palettes.h"
+ #include "ui/builders.h"
+ #include "ui/controls/image.h"
+ #include "ui/palette.h"
+@@ -80,8 +81,8 @@ namespace {
+ 
+   std::vector<std::string> builtinPaletteNames() {
+     std::vector<std::string> paletteNames;
+-    paletteNames.reserve(noctalia::theme::builtinPalettes().size());
+-    for (const auto& entry : noctalia::theme::builtinPalettes()) {
++    paletteNames.reserve(noctalia::theme::allBuiltinPalettes().size());
++    for (const auto& entry : noctalia::theme::allBuiltinPalettes()) {
+       paletteNames.emplace_back(entry.name);
+     }
+     return paletteNames;
+@@ -89,7 +90,7 @@ namespace {
+ 
+   std::size_t selectedBuiltinPaletteIndex(std::string_view name) {
+     std::size_t index = 0;
+-    for (const auto& entry : noctalia::theme::builtinPalettes()) {
++    for (const auto& entry : noctalia::theme::allBuiltinPalettes()) {
+       if (entry.name == name) {
+         return index;
+       }
+diff --git a/src/shell/wallpaper/panel/wallpaper_panel.cpp b/src/shell/wallpaper/panel/wallpaper_panel.cpp
+index 12d30fe0f..352a5cfec 100644
+--- a/src/shell/wallpaper/panel/wallpaper_panel.cpp
++++ b/src/shell/wallpaper/panel/wallpaper_panel.cpp
+@@ -22,6 +22,7 @@
+ #include "theme/builtin_palettes.h"
+ #include "theme/community_palettes.h"
+ #include "theme/custom_palettes.h"
++#include "theme/external_palettes.h"
+ #include "theme/theme_service.h"
+ #include "ui/builders.h"
+ #include "ui/palette.h"
+@@ -1292,7 +1293,7 @@ void WallpaperPanel::rebuildPalettePicker(const WallpaperFavorite* theme) {
+     const PaletteSource source = theme->paletteSource.value_or(PaletteSource::Builtin);
+     switch (source) {
+     case PaletteSource::Builtin:
+-      for (const auto& builtin : noctalia::theme::builtinPalettes()) {
++      for (const auto& builtin : noctalia::theme::allBuiltinPalettes()) {
+         m_paletteOptions.push_back(
+             SearchPickerOption{
+                 .value = std::string(builtin.name),
+diff --git a/src/theme/external_palettes.cpp b/src/theme/external_palettes.cpp
+new file mode 100644
+index 000000000..8197657b0
+--- /dev/null
++++ b/src/theme/external_palettes.cpp
+@@ -0,0 +1,260 @@
++#include "theme/external_palettes.h"
++
++#include "core/log.h"
++#include "render/core/color.h"
++#include "theme/color.h"
++#include "theme/contrast.h"
++#include "theme/fixed_palette.h"
++#include "util/file_utils.h"
++
++#include <algorithm>
++#include <array>
++#include <deque>
++#include <exception>
++#include <filesystem>
++#include <fstream>
++#include <nlohmann/json.hpp>
++#include <optional>
++#include <sstream>
++#include <string>
++#include <string_view>
++#include <system_error>
++#include <unordered_set>
++#include <utility>
++#include <vector>
++
++namespace noctalia::theme {
++
++  namespace {
++
++    constexpr auto kLog = Logger("theme");
++
++    // Owns the palette name so the BuiltinPalette's string_view into it stays valid.
++    // Stored in a deque so growing the collection never moves an existing entry.
++    struct OwnedPalette {
++      std::string name;
++      BuiltinPalette palette;
++    };
++
++    std::deque<OwnedPalette>& ownedStore() {
++      static std::deque<OwnedPalette> store;
++      return store;
++    }
++
++    std::vector<BuiltinPalette>& combinedStore() {
++      static std::vector<BuiltinPalette> store;
++      return store;
++    }
++
++    std::vector<std::string>& dirsStore() {
++      static std::vector<std::string> dirs;
++      return dirs;
++    }
++
++    bool& dirty() {
++      static bool value = true;
++      return value;
++    }
++
++    std::optional<Color> readHexField(const nlohmann::json& obj, std::string_view key) {
++      if (!obj.is_object()) {
++        return std::nullopt;
++      }
++      const auto it = obj.find(std::string(key));
++      if (it == obj.end() || !it->is_string()) {
++        return std::nullopt;
++      }
++      try {
++        return Color::fromHex(it->get<std::string>());
++      } catch (const std::exception&) {
++        return std::nullopt;
++      }
++    }
++
++    ::Color toGlobal(const Color& color) { return hex(color.toHex()); }
++
++    // Black or white, whichever reads better on `background`.
++    ::Color readableOn(const Color& background) { return isDark(background) ? hex("#ffffff") : hex("#000000"); }
++
++    // Reads one pywal colorscheme. Returns nullopt when the file is not a usable scheme.
++    std::optional<FixedPaletteMode> loadPywalScheme(const std::filesystem::path& path) {
++      std::ifstream in(path);
++      if (!in) {
++        return std::nullopt;
++      }
++
++      nlohmann::json root;
++      try {
++        std::stringstream buffer;
++        buffer << in.rdbuf();
++        root = nlohmann::json::parse(buffer.str());
++      } catch (const std::exception&) {
++        return std::nullopt;
++      }
++      if (!root.is_object()) {
++        return std::nullopt;
++      }
++
++      const nlohmann::json& colors = root.contains("colors") && root["colors"].is_object() ? root["colors"] : root;
++      const nlohmann::json& special = root.contains("special") && root["special"].is_object() ? root["special"] : root;
++
++      // color0..color7 are the normal ANSI row, color8..color15 the bright row; a scheme that
++      // omits the bright row reuses the normal one. Missing entries make the scheme unusable.
++      std::array<Color, 16> palette{};
++      for (int i = 0; i < 8; ++i) {
++        const auto normal = readHexField(colors, "color" + std::to_string(i));
++        if (!normal.has_value()) {
++          return std::nullopt;
++        }
++        palette[static_cast<std::size_t>(i)] = *normal;
++        const auto bright = readHexField(colors, "color" + std::to_string(i + 8));
++        palette[static_cast<std::size_t>(i + 8)] = bright.value_or(*normal);
++      }
++
++      const Color background = readHexField(special, "background").value_or(palette[0]);
++      const Color foreground = readHexField(special, "foreground").value_or(palette[7]);
++      const Color cursor = readHexField(special, "cursor").value_or(palette[4]);
++
++      const Color& black = palette[0];
++      const Color& red = palette[1];
++      const Color& green = palette[2];
++      const Color& blue = palette[4];
++      const Color& magenta = palette[5];
++      const Color& cyan = palette[6];
++      const Color& white = palette[7];
++
++      FixedPalette fixed{
++          .primary = toGlobal(blue),
++          .onPrimary = readableOn(blue),
++          .secondary = toGlobal(green),
++          .onSecondary = readableOn(green),
++          .tertiary = toGlobal(cyan),
++          .onTertiary = readableOn(cyan),
++          .error = toGlobal(red),
++          .onError = readableOn(red),
++          .surface = toGlobal(background),
++          .onSurface = toGlobal(foreground),
++          .surfaceContainer = toGlobal(black),
++          .onSurfaceVariant = toGlobal(white),
++          .outlineVariant = toGlobal(palette[8]),
++          .hover = toGlobal(cyan),
++          .onHover = readableOn(cyan),
++      };
++
++      const auto ansiRow = [&palette](int offset) {
++        return TerminalAnsiColors{
++            .black = toGlobal(palette[static_cast<std::size_t>(offset + 0)]),
++            .red = toGlobal(palette[static_cast<std::size_t>(offset + 1)]),
++            .green = toGlobal(palette[static_cast<std::size_t>(offset + 2)]),
++            .yellow = toGlobal(palette[static_cast<std::size_t>(offset + 3)]),
++            .blue = toGlobal(palette[static_cast<std::size_t>(offset + 4)]),
++            .magenta = toGlobal(palette[static_cast<std::size_t>(offset + 5)]),
++            .cyan = toGlobal(palette[static_cast<std::size_t>(offset + 6)]),
++            .white = toGlobal(palette[static_cast<std::size_t>(offset + 7)]),
++        };
++      };
++
++      TerminalPalette terminal{
++          .normal = ansiRow(0),
++          .bright = ansiRow(8),
++          .foreground = toGlobal(foreground),
++          .background = toGlobal(background),
++          .selectionFg = readableOn(magenta),
++          .selectionBg = toGlobal(magenta),
++          .cursorText = toGlobal(background),
++          .cursor = toGlobal(cursor),
++      };
++
++      // Pywal schemes carry one mode only (the folder decides whether it is dark or light);
++      // apply the same palette in both so the scheme looks identical whatever the theme mode is.
++      return FixedPaletteMode{.palette = fixed, .terminal = terminal};
++    }
++
++    void rebuild() {
++      auto& owned = ownedStore();
++      auto& combined = combinedStore();
++      owned.clear();
++      combined.clear();
++
++      std::unordered_set<std::string> seen;
++      for (const auto& builtin : builtinPalettes()) {
++        seen.insert(std::string(builtin.name));
++        combined.push_back(builtin);
++      }
++
++      for (const std::string& rawDir : dirsStore()) {
++        if (rawDir.empty()) {
++          continue;
++        }
++        const std::filesystem::path dir = FileUtils::expandUserPath(FileUtils::expandEnvVars(rawDir));
++        std::error_code ec;
++        if (!std::filesystem::is_directory(dir, ec) || ec) {
++          continue;
++        }
++
++        std::vector<std::filesystem::path> files;
++        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
++          if (ec) {
++            break;
++          }
++          if (!entry.is_regular_file(ec) || ec) {
++            continue;
++          }
++          if (entry.path().extension() != ".json") {
++            continue;
++          }
++          files.push_back(entry.path());
++        }
++        std::ranges::sort(files);
++
++        std::size_t loaded = 0;
++        for (const auto& file : files) {
++          std::string name = file.stem().string();
++          if (name.empty() || seen.contains(name)) {
++            continue;
++          }
++          std::optional<FixedPaletteMode> mode = loadPywalScheme(file);
++          if (!mode.has_value()) {
++            continue;
++          }
++          owned.push_back(OwnedPalette{.name = std::move(name), .palette = BuiltinPalette{}});
++          OwnedPalette& entry = owned.back();
++          entry.palette.name = entry.name;
++          entry.palette.dark = *mode;
++          entry.palette.light = *mode;
++          seen.insert(entry.name);
++          combined.push_back(entry.palette);
++          ++loaded;
++        }
++        kLog.info("loaded {} external palette(s) from '{}'", loaded, dir.string());
++      }
++    }
++
++  } // namespace
++
++  void setExternalBuiltinPaletteDirs(std::vector<std::string> dirs) {
++    if (dirs == dirsStore()) {
++      return;
++    }
++    dirsStore() = std::move(dirs);
++    dirty() = true;
++  }
++
++  const std::vector<BuiltinPalette>& allBuiltinPalettes() {
++    if (dirty()) {
++      rebuild();
++      dirty() = false;
++    }
++    return combinedStore();
++  }
++
++  const BuiltinPalette* findAnyBuiltinPalette(std::string_view name) {
++    for (const auto& palette : allBuiltinPalettes()) {
++      if (palette.name == name) {
++        return &palette;
++      }
++    }
++    return nullptr;
++  }
++
++} // namespace noctalia::theme
+diff --git a/src/theme/theme_service.cpp b/src/theme/theme_service.cpp
+index 007a470db..96e141ad2 100644
+--- a/src/theme/theme_service.cpp
++++ b/src/theme/theme_service.cpp
+@@ -12,6 +12,7 @@
+ #include "theme/checksum.h"
+ #include "theme/community_palettes.h"
+ #include "theme/custom_palettes.h"
++#include "theme/external_palettes.h"
+ #include "theme/fixed_palette.h"
+ #include "theme/fixed_palette_json.h"
+ #include "theme/image_loader.h"
+@@ -69,10 +70,10 @@ namespace noctalia::theme {
+     }
+ 
+     ResolvedTheme resolveBuiltin(const ThemeConfig& cfg, std::string_view mode, std::string_view shellMode) {
+-      const auto* palette = findBuiltinPalette(cfg.builtinPalette);
++      const auto* palette = findAnyBuiltinPalette(cfg.builtinPalette);
+       if (palette == nullptr) {
+         kLog.warn("unknown builtin palette '{}', falling back to Noctalia", cfg.builtinPalette);
+-        palette = findBuiltinPalette("Noctalia");
++        palette = findAnyBuiltinPalette("Noctalia");
+       }
+       const GeneratedPalette generated = expandBuiltinPalette(*palette);
+       return {
