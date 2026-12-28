@@ -1,0 +1,19 @@
+# Local-only Noctalia state files (machine-specific noise, not needed for setup).
+# The main settings.toml is tracked; only its automatic backups/logs are ignored.
+/Configs/.local/state/noctalia/*.bak
+/Configs/.local/state/noctalia/*.bak-*
+/Configs/.local/state/noctalia/*.log
+
+# Build output
+build*/
+compile_commands.json
+
+# Backups / logs / editor & OS junk
+*.bak
+*.bak-*
+*.log
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
