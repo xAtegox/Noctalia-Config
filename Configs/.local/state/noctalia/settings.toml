@@ -503,9 +503,9 @@ gpu_vram_activity_threshold = 70
 [theme]
 builtin = "template"
 community_palette = "Oxocarbon"
-custom_palette = "Pywal Colorthief"
+custom_palette = "Pywal"
 mode = "dark"
-source = "custom"
+source = "builtin"
 wallpaper_scheme = "m3-tonal-spot"
 
     [theme.templates]
@@ -519,19 +519,19 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     recursive = true
 
     [wallpaper.default]
-    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [wallpaper.last]
-    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [wallpaper.monitors.HDMI-A-1]
-    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [wallpaper.monitors.X11-1]
     path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [wallpaper.monitors.eDP-2]
-    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [[wallpaper.theme_memory]]
     custom_palette = "Pywal Colorthief"
@@ -546,8 +546,8 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     theme_mode = "dark"
 
     [[wallpaper.theme_memory]]
-    custom_palette = "Pywal"
-    palette_source = "custom"
+    builtin_palette = "Ayu"
+    palette_source = "builtin"
     path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
     theme_mode = "dark"
 

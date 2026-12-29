@@ -58,6 +58,13 @@ namespace noctalia::theme {
       return value;
     }
 
+    // Signature of the scanned directories (names + mtimes). Lets a later call
+    // notice files added/removed/edited without a config reload or restart.
+    std::string& signatureStore() {
+      static std::string sig;
+      return sig;
+    }
+
     std::optional<Color> readHexField(const nlohmann::json& obj, std::string_view key) {
       if (!obj.is_object()) {
         return std::nullopt;
@@ -191,6 +198,47 @@ namespace noctalia::theme {
       return DirMode::Both;
     }
 
+    // Cheap per-directory signature (path + *.json names + mtimes) used to
+    // detect deletions/additions/edits without re-parsing every scheme.
+    std::string computeDirSignature() {
+      std::string sig;
+      for (const std::string& rawDir : dirsStore()) {
+        sig += rawDir;
+        sig.push_back('\n');
+        if (rawDir.empty()) {
+          continue;
+        }
+        const std::filesystem::path dir = FileUtils::expandUserPath(FileUtils::expandEnvVars(rawDir));
+        std::error_code ec;
+        if (!std::filesystem::is_directory(dir, ec) || ec) {
+          sig += "missing\n";
+          continue;
+        }
+        std::vector<std::string> entries;
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+          if (ec) {
+            break;
+          }
+          if (!entry.is_regular_file(ec) || ec) {
+            continue;
+          }
+          if (entry.path().extension() != ".json") {
+            continue;
+          }
+          std::error_code tec;
+          const auto mtime = std::filesystem::last_write_time(entry.path(), tec);
+          const auto stamp = tec ? 0LL : static_cast<long long>(mtime.time_since_epoch().count());
+          entries.push_back(entry.path().filename().string() + ":" + std::to_string(stamp));
+        }
+        std::ranges::sort(entries);
+        for (const std::string& entry : entries) {
+          sig += entry;
+          sig.push_back('\n');
+        }
+      }
+      return sig;
+    }
+
     void rebuild() {
       auto& owned = ownedStore();
       auto& combined = combinedStore();
@@ -297,8 +345,13 @@ namespace noctalia::theme {
   }
 
   const std::vector<BuiltinPalette>& allBuiltinPalettes() {
-    if (dirty()) {
+    // Rescan when the dir list changed (dirty) or the dirs' contents did
+    // (signature), so deleting/adding/editing scheme files takes effect without
+    // a restart.
+    const std::string signature = computeDirSignature();
+    if (dirty() || signature != signatureStore()) {
       rebuild();
+      signatureStore() = signature;
       dirty() = false;
     }
     return combinedStore();

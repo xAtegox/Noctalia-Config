@@ -110,6 +110,12 @@ int main() {
 
   TEST_CHECK(findAnyBuiltinPalette("commented") != nullptr);
 
+  // A scheme removed from disk disappears on the next scan, without the
+  // directory list changing (the dir signature changes).
+  std::filesystem::remove(dir.path() / "dark" / "darkonly.json");
+  TEST_CHECK(findAnyBuiltinPalette("darkonly") == nullptr);
+  TEST_CHECK(findAnyBuiltinPalette("same") != nullptr); // others unaffected
+
   // The compiled-in built-ins are still present and come first.
   TEST_CHECK(!allBuiltinPalettes().empty());
   TEST_CHECK(allBuiltinPalettes().front().name == "Ayu");

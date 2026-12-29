@@ -12,9 +12,11 @@
 # Scheme JSON may contain // and /* */ comments (Noctalia ignores them; the
 # wal CLI does not, so keep wal-applied schemes comment-free). The default
 # [theme].builtin_palette_dirs lists both the user's dark/ and light/ folders.
+# The scanned dirs are re-scanned when their contents change (added/removed/
+# edited *.json), so scheme edits show up without a restart.
 #
 # Integration points:
-#   src/theme/external_palettes.cpp   dark/light dir merge + comment-tolerant parse
+#   src/theme/external_palettes.cpp   dark/light dir merge, comment-tolerant parse, dir-change rescan
 #   src/theme/external_palettes.h     header docs
 #   src/config/config_types.h         default builtin_palette_dirs include light/
 #   meson.build                       register external_palettes_light_dark test
@@ -90,7 +92,7 @@ index c47d47d..e0ec82d 100644
      'format_units',
      'freedesktop_key_file',
 diff --git a/src/theme/external_palettes.cpp b/src/theme/external_palettes.cpp
-index 8197657..b1264b8 100644
+index 8197657..5679be4 100644
 --- a/src/theme/external_palettes.cpp
 +++ b/src/theme/external_palettes.cpp
 @@ -6,6 +6,7 @@
@@ -109,7 +111,21 @@ index 8197657..b1264b8 100644
  #include <nlohmann/json.hpp>
  #include <optional>
  #include <sstream>
-@@ -87,7 +89,9 @@ namespace noctalia::theme {
+@@ -56,6 +58,13 @@ namespace noctalia::theme {
+       return value;
+     }
+ 
++    // Signature of the scanned directories (names + mtimes). Lets a later call
++    // notice files added/removed/edited without a config reload or restart.
++    std::string& signatureStore() {
++      static std::string sig;
++      return sig;
++    }
++
+     std::optional<Color> readHexField(const nlohmann::json& obj, std::string_view key) {
+       if (!obj.is_object()) {
+         return std::nullopt;
+@@ -87,7 +96,9 @@ namespace noctalia::theme {
        try {
          std::stringstream buffer;
          buffer << in.rdbuf();
@@ -120,7 +136,7 @@ index 8197657..b1264b8 100644
        } catch (const std::exception&) {
          return std::nullopt;
        }
-@@ -165,23 +169,49 @@ namespace noctalia::theme {
+@@ -165,23 +176,90 @@ namespace noctalia::theme {
            .cursor = toGlobal(cursor),
        };
  
@@ -146,6 +162,47 @@ index 8197657..b1264b8 100644
 +        return DirMode::Dark;
 +      }
 +      return DirMode::Both;
++    }
++
++    // Cheap per-directory signature (path + *.json names + mtimes) used to
++    // detect deletions/additions/edits without re-parsing every scheme.
++    std::string computeDirSignature() {
++      std::string sig;
++      for (const std::string& rawDir : dirsStore()) {
++        sig += rawDir;
++        sig.push_back('\n');
++        if (rawDir.empty()) {
++          continue;
++        }
++        const std::filesystem::path dir = FileUtils::expandUserPath(FileUtils::expandEnvVars(rawDir));
++        std::error_code ec;
++        if (!std::filesystem::is_directory(dir, ec) || ec) {
++          sig += "missing\n";
++          continue;
++        }
++        std::vector<std::string> entries;
++        for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
++          if (ec) {
++            break;
++          }
++          if (!entry.is_regular_file(ec) || ec) {
++            continue;
++          }
++          if (entry.path().extension() != ".json") {
++            continue;
++          }
++          std::error_code tec;
++          const auto mtime = std::filesystem::last_write_time(entry.path(), tec);
++          const auto stamp = tec ? 0LL : static_cast<long long>(mtime.time_since_epoch().count());
++          entries.push_back(entry.path().filename().string() + ":" + std::to_string(stamp));
++        }
++        std::ranges::sort(entries);
++        for (const std::string& entry : entries) {
++          sig += entry;
++          sig.push_back('\n');
++        }
++      }
++      return sig;
 +    }
 +
      void rebuild() {
@@ -174,7 +231,7 @@ index 8197657..b1264b8 100644
        for (const std::string& rawDir : dirsStore()) {
          if (rawDir.empty()) {
            continue;
-@@ -192,6 +222,10 @@ namespace noctalia::theme {
+@@ -192,6 +270,10 @@ namespace noctalia::theme {
            continue;
          }
  
@@ -185,7 +242,7 @@ index 8197657..b1264b8 100644
          std::vector<std::filesystem::path> files;
          for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
            if (ec) {
-@@ -210,23 +244,45 @@ namespace noctalia::theme {
+@@ -210,23 +292,45 @@ namespace noctalia::theme {
          std::size_t loaded = 0;
          for (const auto& file : files) {
            std::string name = file.stem().string();
@@ -241,6 +298,21 @@ index 8197657..b1264b8 100644
        }
      }
  
+@@ -241,8 +345,13 @@ namespace noctalia::theme {
+   }
+ 
+   const std::vector<BuiltinPalette>& allBuiltinPalettes() {
+-    if (dirty()) {
++    // Rescan when the dir list changed (dirty) or the dirs' contents did
++    // (signature), so deleting/adding/editing scheme files takes effect without
++    // a restart.
++    const std::string signature = computeDirSignature();
++    if (dirty() || signature != signatureStore()) {
+       rebuild();
++      signatureStore() = signature;
+       dirty() = false;
+     }
+     return combinedStore();
 diff --git a/src/theme/external_palettes.h b/src/theme/external_palettes.h
 index 3433ac4..4adf03a 100644
 --- a/src/theme/external_palettes.h
@@ -260,10 +332,10 @@ index 3433ac4..4adf03a 100644
    // Main thread only, like the rest of the theme services.
 diff --git a/tests/external_palettes_light_dark_test.cpp b/tests/external_palettes_light_dark_test.cpp
 new file mode 100644
-index 0000000..3c885db
+index 0000000..0549d88
 --- /dev/null
 +++ b/tests/external_palettes_light_dark_test.cpp
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,123 @@
 +#include "render/core/color.h"
 +#include "tests/test_check.h"
 +#include "theme/external_palettes.h"
@@ -375,6 +447,12 @@ index 0000000..3c885db
 +  }
 +
 +  TEST_CHECK(findAnyBuiltinPalette("commented") != nullptr);
++
++  // A scheme removed from disk disappears on the next scan, without the
++  // directory list changing (the dir signature changes).
++  std::filesystem::remove(dir.path() / "dark" / "darkonly.json");
++  TEST_CHECK(findAnyBuiltinPalette("darkonly") == nullptr);
++  TEST_CHECK(findAnyBuiltinPalette("same") != nullptr); // others unaffected
 +
 +  // The compiled-in built-ins are still present and come first.
 +  TEST_CHECK(!allBuiltinPalettes().empty());
