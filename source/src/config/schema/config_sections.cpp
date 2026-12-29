@@ -45,7 +45,8 @@ namespace noctalia::config::schema {
         // ConfigService reads separately — those keys are not settings.
         SectionSpec wallpaper = makeSection("wallpaper", &Config::wallpaper, wallpaperSchema());
         wallpaper.allowUnknownPaths = {
-            "wallpaper.default", "wallpaper.last", "wallpaper.monitors", "wallpaper.favorite"
+            "wallpaper.default", "wallpaper.last", "wallpaper.monitors", "wallpaper.favorite",
+            "wallpaper.theme_memory"
         };
         t.push_back(std::move(wallpaper));
 

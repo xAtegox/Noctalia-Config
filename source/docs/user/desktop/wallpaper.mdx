@@ -167,6 +167,27 @@ builtin_palette = "Noctalia"
 - Starring an image saves only its path, unless it is the current wallpaper on the selected monitor: then the active `theme_mode`, `palette_source`, and palette are saved too.
 - Clicking a favorite applies its stored theme settings; a favorite without `theme_mode` or `palette_source` leaves those unchanged.
 
+## Per-wallpaper palette memory (local patch)
+
+In addition to favorites, this build remembers the palette each wallpaper was last used
+with, so switching back to an image restores its colors without re-picking them.
+
+- Select a wallpaper, then set the **Theme** / **Colors** row (mode, palette source, and
+  palette). The choice is stored for that image.
+- Selecting the image again — from the grid, the shuffle/rotation, or IPC — re-applies it.
+- A starred favorite always wins over the remembered preset; hitting the star keeps using
+  the favorite's own preset instead.
+- Presets are stored per wallpaper path under `[[wallpaper.theme_memory]]` in
+  `settings.toml` (written with absolute paths, same keys as a favorite).
+- Turn the feature off with `[wallpaper] remember_theme = false`. Existing entries are then
+  ignored and no new ones are recorded, but they are not deleted.
+
+```toml
+[wallpaper]
+# Remember the palette used with each wallpaper and restore it on re-selection.
+remember_theme = true
+```
+
 ## Backdrop
 
 The backdrop renders a blurred, tinted copy of the wallpaper as a layer-shell surface for compositor overview modes, such as niri's overview. It is disabled by default.

@@ -84,7 +84,7 @@ private:
   void navigateUp();
   void applyWallpaperFromEntry(const WallpaperEntry& entry);
   void applyWallpaperPath(const std::string& path, const WallpaperFavorite* applyTheme);
-  const WallpaperFavorite* favoriteThemeToApply(std::string_view path) const;
+  const WallpaperFavorite* themeToApplyForPath(std::string_view path) const;
   WallpaperFavorite themeFromControls() const;
   WallpaperFavorite activeThemeSettings() const;
   void applyThemeFromControls();

@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -114,6 +115,12 @@ public:
   void setWallpaperFavoriteThemeMode(std::string_view path, ThemeMode themeMode);
   void setWallpaperFavoritePaletteSource(std::string_view path, std::optional<PaletteSource> source);
   void setWallpaperFavoritePaletteSelection(std::string_view path, std::string_view value);
+  // Per-wallpaper palette memory (local patch). `wallpaperTheme` returns the preset to apply for a
+  // wallpaper: its starred favorite if present, else its remembered preset (when [wallpaper].remember_theme
+  // is on). `rememberedWallpaperTheme` only looks at the remembered presets.
+  const WallpaperFavorite* rememberedWallpaperTheme(std::string_view path) const;
+  const WallpaperFavorite* wallpaperTheme(std::string_view path) const;
+  void rememberWallpaperTheme(std::string_view path, const WallpaperFavorite& theme);
   void applyWallpaperSelection(
       const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
       const std::vector<std::string>& allConnectors
@@ -249,6 +256,7 @@ private:
   void extractWallpaperFromOverrides();
   void extractWallpaperFromTable(const toml::table& table);
   void syncWallpaperFavoritesToOverridesTable();
+  void syncWallpaperThemeMemoryToOverridesTable();
   bool hasConfiguredWallpaper() const;
   std::string fallbackWallpaperPath() const;
 
@@ -279,6 +287,9 @@ private:
   std::string m_lastWallpaperPath;
   std::unordered_map<std::string, std::string> m_monitorWallpaperPaths;
   std::vector<WallpaperFavorite> m_wallpaperFavorites;
+  // Local patch: wallpaper path -> remembered palette preset. std::map keeps writes ordered and
+  // keeps references stable for the pointer-returning accessors above.
+  std::map<std::string, WallpaperFavorite> m_wallpaperThemeMemory;
   mutable std::unordered_map<std::string, bool> m_effectiveOverrideCache;
 
   ConfigProblem m_overridesParseError;

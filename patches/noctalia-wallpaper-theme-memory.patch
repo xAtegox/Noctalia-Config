@@ -1,0 +1,609 @@
+# Local patch 2: per-wallpaper palette memory.
+#
+# Apply AFTER noctalia-builtin-pywal-palettes.patch (they share
+# src/config/config_types.h, src/config/config_overrides.cpp and
+# src/shell/wallpaper/panel/wallpaper_panel.cpp). Written against Noctalia
+# v5.7.0-21 (8acaa217ab34).
+#
+# Behavior: selecting a wallpaper and then changing the Theme/Colors row in the
+# wallpaper panel records that preset for the image; re-selecting the image
+# restores it. Starred favorites still win. Toggle with [wallpaper] remember_theme.
+#
+# Integration points:
+#   src/config/config_types.h                     WallpaperConfig::rememberTheme
+#   src/config/schema/config_schema_desktop.cpp   the remember_theme field
+#   src/config/schema/config_sections.cpp         allows wallpaper.theme_memory
+#   src/config/config_service.h                   accessors + m_wallpaperThemeMemory
+#   src/config/config_overrides.cpp               parse/serialize/remember the memory
+#   src/shell/wallpaper/panel/wallpaper_panel.*   record + restore from the panel
+#   src/shell/wallpaper/wallpaper.cpp             restore on rotation/startup/IPC
+#
+diff --git a/docs/user/desktop/wallpaper.mdx b/docs/user/desktop/wallpaper.mdx
+index c5f7514..1f9be2f 100644
+--- a/docs/user/desktop/wallpaper.mdx
++++ b/docs/user/desktop/wallpaper.mdx
+@@ -167,6 +167,27 @@ builtin_palette = "Noctalia"
+ - Starring an image saves only its path, unless it is the current wallpaper on the selected monitor: then the active `theme_mode`, `palette_source`, and palette are saved too.
+ - Clicking a favorite applies its stored theme settings; a favorite without `theme_mode` or `palette_source` leaves those unchanged.
+ 
++## Per-wallpaper palette memory (local patch)
++
++In addition to favorites, this build remembers the palette each wallpaper was last used
++with, so switching back to an image restores its colors without re-picking them.
++
++- Select a wallpaper, then set the **Theme** / **Colors** row (mode, palette source, and
++  palette). The choice is stored for that image.
++- Selecting the image again — from the grid, the shuffle/rotation, or IPC — re-applies it.
++- A starred favorite always wins over the remembered preset; hitting the star keeps using
++  the favorite's own preset instead.
++- Presets are stored per wallpaper path under `[[wallpaper.theme_memory]]` in
++  `settings.toml` (written with absolute paths, same keys as a favorite).
++- Turn the feature off with `[wallpaper] remember_theme = false`. Existing entries are then
++  ignored and no new ones are recorded, but they are not deleted.
++
++```toml
++[wallpaper]
++# Remember the palette used with each wallpaper and restore it on re-selection.
++remember_theme = true
++```
++
+ ## Backdrop
+ 
+ The backdrop renders a blurred, tinted copy of the wallpaper as a layer-shell surface for compositor overview modes, such as niri's overview. It is disabled by default.
+diff --git a/src/config/config_overrides.cpp b/src/config/config_overrides.cpp
+index d58b43e..5b9d15c 100644
+--- a/src/config/config_overrides.cpp
++++ b/src/config/config_overrides.cpp
+@@ -2329,6 +2329,78 @@ void ConfigService::setWallpaperPath(const std::optional<std::string>& connector
+   }
+ }
+ 
++namespace {
++  // One [[wallpaper.favorite]] / [[wallpaper.theme_memory]] entry. Returns an entry with an empty
++  // path when the table is unusable, which callers skip.
++  WallpaperFavorite wallpaperFavoriteFromToml(const toml::table& tbl) {
++    WallpaperFavorite favorite;
++    if (auto path = tbl["path"].value<std::string>()) {
++      favorite.path = FileUtils::normalizeWallpaperPath(FileUtils::expandEnvVars(*path));
++      favorite.configuredPath = *path;
++    }
++    if (favorite.path.empty()) {
++      return favorite;
++    }
++    if (auto modeKey = tbl["theme_mode"].value<std::string>()) {
++      if (auto parsed = enumFromKey(kThemeModes, *modeKey)) {
++        favorite.themeMode = parsed;
++      }
++    }
++    if (auto sourceKey = tbl["palette_source"].value<std::string>()) {
++      if (auto parsed = enumFromKey(kPaletteSources, *sourceKey)) {
++        favorite.paletteSource = parsed;
++      }
++    }
++    if (auto v = tbl["builtin_palette"].value<std::string>()) {
++      favorite.builtinPalette = *v;
++    }
++    if (auto v = tbl["community_palette"].value<std::string>()) {
++      favorite.communityPalette = *v;
++    }
++    if (auto v = tbl["custom_palette"].value<std::string>()) {
++      favorite.customPalette = *v;
++    }
++    if (auto v = tbl["wallpaper_scheme"].value<std::string>()) {
++      favorite.wallpaperScheme = *v;
++    }
++    return favorite;
++  }
++
++  toml::table wallpaperFavoriteToToml(const WallpaperFavorite& favorite) {
++    toml::table entry;
++    entry.insert("path", favorite.configuredPath.empty() ? favorite.path : favorite.configuredPath);
++    if (favorite.themeMode.has_value()) {
++      entry.insert("theme_mode", std::string(enumToKey(kThemeModes, *favorite.themeMode)));
++    }
++    if (favorite.paletteSource.has_value()) {
++      entry.insert("palette_source", std::string(enumToKey(kPaletteSources, *favorite.paletteSource)));
++      switch (*favorite.paletteSource) {
++      case PaletteSource::Builtin:
++        if (!favorite.builtinPalette.empty()) {
++          entry.insert("builtin_palette", favorite.builtinPalette);
++        }
++        break;
++      case PaletteSource::Wallpaper:
++        if (!favorite.wallpaperScheme.empty()) {
++          entry.insert("wallpaper_scheme", favorite.wallpaperScheme);
++        }
++        break;
++      case PaletteSource::Community:
++        if (!favorite.communityPalette.empty()) {
++          entry.insert("community_palette", favorite.communityPalette);
++        }
++        break;
++      case PaletteSource::Custom:
++        if (!favorite.customPalette.empty()) {
++          entry.insert("custom_palette", favorite.customPalette);
++        }
++        break;
++      }
++    }
++    return entry;
++  }
++} // namespace
++
+ void ConfigService::extractWallpaperFromOverrides() { extractWallpaperFromTable(m_overridesTable); }
+ 
+ void ConfigService::extractWallpaperFromTable(const toml::table& table) {
+@@ -2362,37 +2434,28 @@ void ConfigService::extractWallpaperFromTable(const toml::table& table) {
+       if (favTbl == nullptr) {
+         continue;
+       }
+-      WallpaperFavorite favorite;
+-      if (auto path = (*favTbl)["path"].value<std::string>()) {
+-        favorite.path = FileUtils::normalizeWallpaperPath(FileUtils::expandEnvVars(*path));
+-        favorite.configuredPath = *path;
+-      }
++      WallpaperFavorite favorite = wallpaperFavoriteFromToml(*favTbl);
+       if (favorite.path.empty()) {
+         continue;
+       }
+-      if (auto modeKey = (*favTbl)["theme_mode"].value<std::string>()) {
+-        if (auto parsed = enumFromKey(kThemeModes, *modeKey)) {
+-          favorite.themeMode = parsed;
+-        }
+-      }
+-      if (auto sourceKey = (*favTbl)["palette_source"].value<std::string>()) {
+-        if (auto parsed = enumFromKey(kPaletteSources, *sourceKey)) {
+-          favorite.paletteSource = parsed;
+-        }
+-      }
+-      if (auto v = (*favTbl)["builtin_palette"].value<std::string>()) {
+-        favorite.builtinPalette = *v;
+-      }
+-      if (auto v = (*favTbl)["community_palette"].value<std::string>()) {
+-        favorite.communityPalette = *v;
+-      }
+-      if (auto v = (*favTbl)["custom_palette"].value<std::string>()) {
+-        favorite.customPalette = *v;
++      m_wallpaperFavorites.push_back(std::move(favorite));
++    }
++  }
++
++  // Local patch: per-wallpaper palette memory.
++  m_wallpaperThemeMemory.clear();
++  if (const auto* memory = table["wallpaper"]["theme_memory"].as_array()) {
++    for (const auto& node : *memory) {
++      const auto* memTbl = node.as_table();
++      if (memTbl == nullptr) {
++        continue;
+       }
+-      if (auto v = (*favTbl)["wallpaper_scheme"].value<std::string>()) {
+-        favorite.wallpaperScheme = *v;
++      WallpaperFavorite remembered = wallpaperFavoriteFromToml(*memTbl);
++      if (remembered.path.empty()) {
++        continue;
+       }
+-      m_wallpaperFavorites.push_back(std::move(favorite));
++      remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
++      m_wallpaperThemeMemory[remembered.path] = std::move(remembered);
+     }
+   }
+ }
+@@ -2407,41 +2470,27 @@ void ConfigService::syncWallpaperFavoritesToOverridesTable() {
+   toml::array favoritesArray;
+   favoritesArray.reserve(m_wallpaperFavorites.size());
+   for (const auto& favorite : m_wallpaperFavorites) {
+-    toml::table entry;
+-    entry.insert("path", favorite.configuredPath.empty() ? favorite.path : favorite.configuredPath);
+-    if (favorite.themeMode.has_value()) {
+-      entry.insert("theme_mode", std::string(enumToKey(kThemeModes, *favorite.themeMode)));
+-    }
+-    if (favorite.paletteSource.has_value()) {
+-      entry.insert("palette_source", std::string(enumToKey(kPaletteSources, *favorite.paletteSource)));
+-      switch (*favorite.paletteSource) {
+-      case PaletteSource::Builtin:
+-        if (!favorite.builtinPalette.empty()) {
+-          entry.insert("builtin_palette", favorite.builtinPalette);
+-        }
+-        break;
+-      case PaletteSource::Wallpaper:
+-        if (!favorite.wallpaperScheme.empty()) {
+-          entry.insert("wallpaper_scheme", favorite.wallpaperScheme);
+-        }
+-        break;
+-      case PaletteSource::Community:
+-        if (!favorite.communityPalette.empty()) {
+-          entry.insert("community_palette", favorite.communityPalette);
+-        }
+-        break;
+-      case PaletteSource::Custom:
+-        if (!favorite.customPalette.empty()) {
+-          entry.insert("custom_palette", favorite.customPalette);
+-        }
+-        break;
+-      }
+-    }
+-    favoritesArray.push_back(std::move(entry));
++    favoritesArray.push_back(wallpaperFavoriteToToml(favorite));
+   }
+   wallpaperTbl->insert_or_assign("favorite", std::move(favoritesArray));
+ }
+ 
++void ConfigService::syncWallpaperThemeMemoryToOverridesTable() {
++  auto* wallpaperTbl = ensureTable(m_overridesTable, "wallpaper");
++  if (m_wallpaperThemeMemory.empty()) {
++    wallpaperTbl->erase("theme_memory");
++    return;
++  }
++
++  toml::array memoryArray;
++  memoryArray.reserve(m_wallpaperThemeMemory.size());
++  for (const auto& [path, remembered] : m_wallpaperThemeMemory) {
++    (void)path;
++    memoryArray.push_back(wallpaperFavoriteToToml(remembered));
++  }
++  wallpaperTbl->insert_or_assign("theme_memory", std::move(memoryArray));
++}
++
+ const std::vector<WallpaperFavorite>& ConfigService::wallpaperFavorites() const noexcept {
+   return m_wallpaperFavorites;
+ }
+@@ -2637,6 +2686,59 @@ void ConfigService::setWallpaperFavoritePaletteSelection(std::string_view path,
+   }
+ }
+ 
++const WallpaperFavorite* ConfigService::rememberedWallpaperTheme(std::string_view path) const {
++  if (!m_config.wallpaper.rememberTheme) {
++    return nullptr;
++  }
++  const std::string normalized = FileUtils::normalizeWallpaperPath(path);
++  const auto it = m_wallpaperThemeMemory.find(normalized);
++  return it == m_wallpaperThemeMemory.end() ? nullptr : &it->second;
++}
++
++const WallpaperFavorite* ConfigService::wallpaperTheme(std::string_view path) const {
++  // A starred favorite is the explicit choice and always wins over the remembered preset.
++  if (const WallpaperFavorite* favorite = wallpaperFavorite(path); favorite != nullptr) {
++    return favorite;
++  }
++  return rememberedWallpaperTheme(path);
++}
++
++void ConfigService::rememberWallpaperTheme(std::string_view path, const WallpaperFavorite& theme) {
++  if (m_overridesPath.empty() || !m_config.wallpaper.rememberTheme) {
++    return;
++  }
++
++  const std::string normalized = FileUtils::normalizeWallpaperPath(path);
++  if (normalized.empty() || isWallpaperFavorite(normalized)) {
++    return;
++  }
++
++  WallpaperFavorite remembered = theme;
++  remembered.path = normalized;
++  remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
++  // Nothing worth restoring (no palette source and no scheme) — drop any stale entry instead.
++  if (!remembered.paletteSource.has_value() && remembered.builtinPalette.empty() && remembered.wallpaperScheme.empty()
++      && remembered.communityPalette.empty() && remembered.customPalette.empty()) {
++    if (m_wallpaperThemeMemory.erase(normalized) == 0) {
++      return;
++    }
++    syncWallpaperThemeMemoryToOverridesTable();
++    (void)writeOverridesToFile();
++    return;
++  }
++
++  const auto it = m_wallpaperThemeMemory.find(normalized);
++  if (it != m_wallpaperThemeMemory.end() && it->second == remembered) {
++    return;
++  }
++  m_wallpaperThemeMemory[normalized] = std::move(remembered);
++
++  syncWallpaperThemeMemoryToOverridesTable();
++  if (!writeOverridesToFile()) {
++    kLog.warn("failed to write {}", m_overridesPath);
++  }
++}
++
+ void ConfigService::applyWallpaperSelection(
+     const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
+     const std::vector<std::string>& allConnectors
+diff --git a/src/config/config_service.h b/src/config/config_service.h
+index 54e704f..001166e 100644
+--- a/src/config/config_service.h
++++ b/src/config/config_service.h
+@@ -12,6 +12,7 @@
+ #include <cstdint>
+ #include <filesystem>
+ #include <functional>
++#include <map>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -114,6 +115,12 @@ public:
+   void setWallpaperFavoriteThemeMode(std::string_view path, ThemeMode themeMode);
+   void setWallpaperFavoritePaletteSource(std::string_view path, std::optional<PaletteSource> source);
+   void setWallpaperFavoritePaletteSelection(std::string_view path, std::string_view value);
++  // Per-wallpaper palette memory (local patch). `wallpaperTheme` returns the preset to apply for a
++  // wallpaper: its starred favorite if present, else its remembered preset (when [wallpaper].remember_theme
++  // is on). `rememberedWallpaperTheme` only looks at the remembered presets.
++  const WallpaperFavorite* rememberedWallpaperTheme(std::string_view path) const;
++  const WallpaperFavorite* wallpaperTheme(std::string_view path) const;
++  void rememberWallpaperTheme(std::string_view path, const WallpaperFavorite& theme);
+   void applyWallpaperSelection(
+       const std::optional<std::string>& connectorName, const std::string& path, const WallpaperFavorite* applyTheme,
+       const std::vector<std::string>& allConnectors
+@@ -249,6 +256,7 @@ private:
+   void extractWallpaperFromOverrides();
+   void extractWallpaperFromTable(const toml::table& table);
+   void syncWallpaperFavoritesToOverridesTable();
++  void syncWallpaperThemeMemoryToOverridesTable();
+   bool hasConfiguredWallpaper() const;
+   std::string fallbackWallpaperPath() const;
+ 
+@@ -279,6 +287,9 @@ private:
+   std::string m_lastWallpaperPath;
+   std::unordered_map<std::string, std::string> m_monitorWallpaperPaths;
+   std::vector<WallpaperFavorite> m_wallpaperFavorites;
++  // Local patch: wallpaper path -> remembered palette preset. std::map keeps writes ordered and
++  // keeps references stable for the pointer-returning accessors above.
++  std::map<std::string, WallpaperFavorite> m_wallpaperThemeMemory;
+   mutable std::unordered_map<std::string, bool> m_effectiveOverrideCache;
+ 
+   ConfigProblem m_overridesParseError;
+diff --git a/src/config/config_types.h b/src/config/config_types.h
+index 7578ad6..d4c98dd 100644
+--- a/src/config/config_types.h
++++ b/src/config/config_types.h
+@@ -592,6 +592,9 @@ struct WallpaperConfig {
+   std::string directoryLight;  // empty = directory
+   std::string directoryDark;   // empty = directory
+   bool perMonitorDirectories = false;
++  // Remember the palette source + selection used with each wallpaper and restore it when that
++  // wallpaper is selected again. Local patch; see docs/user/desktop/wallpaper.mdx.
++  bool rememberTheme = true;
+   WallpaperAutomationConfig automation;
+   std::vector<WallpaperMonitorOverride> monitorOverrides;
+ 
+diff --git a/src/config/schema/config_schema_desktop.cpp b/src/config/schema/config_schema_desktop.cpp
+index 85bb74b..50d4698 100644
+--- a/src/config/schema/config_schema_desktop.cpp
++++ b/src/config/schema/config_schema_desktop.cpp
+@@ -150,6 +150,7 @@ namespace noctalia::config::schema {
+         pathStringField(&WallpaperConfig::directoryLight, "directory_light"),
+         pathStringField(&WallpaperConfig::directoryDark, "directory_dark"),
+         field(&WallpaperConfig::perMonitorDirectories, "per_monitor_directories"),
++        field(&WallpaperConfig::rememberTheme, "remember_theme"),
+         subTable(&WallpaperConfig::automation, "automation", wallpaperAutomationSchema()),
+         namedMap<WallpaperConfig, WallpaperMonitorOverride>(
+             &WallpaperConfig::monitorOverrides, "monitor", wallpaperMonitorSchema(),
+diff --git a/src/config/schema/config_sections.cpp b/src/config/schema/config_sections.cpp
+index 80b44db..a928a59 100644
+--- a/src/config/schema/config_sections.cpp
++++ b/src/config/schema/config_sections.cpp
+@@ -45,7 +45,8 @@ namespace noctalia::config::schema {
+         // ConfigService reads separately — those keys are not settings.
+         SectionSpec wallpaper = makeSection("wallpaper", &Config::wallpaper, wallpaperSchema());
+         wallpaper.allowUnknownPaths = {
+-            "wallpaper.default", "wallpaper.last", "wallpaper.monitors", "wallpaper.favorite"
++            "wallpaper.default", "wallpaper.last", "wallpaper.monitors", "wallpaper.favorite",
++            "wallpaper.theme_memory"
+         };
+         t.push_back(std::move(wallpaper));
+ 
+diff --git a/src/shell/wallpaper/panel/wallpaper_panel.cpp b/src/shell/wallpaper/panel/wallpaper_panel.cpp
+index 352a5cf..751167a 100644
+--- a/src/shell/wallpaper/panel/wallpaper_panel.cpp
++++ b/src/shell/wallpaper/panel/wallpaper_panel.cpp
+@@ -1420,13 +1420,14 @@ std::size_t WallpaperPanel::segmentForPaletteSource(PaletteSource source) const
+ }
+ 
+ WallpaperFavorite WallpaperPanel::activeThemeSettings() const {
+-  // A selected favorite wallpaper's saved preset is the source of truth; otherwise the live global theme is.
++  // A selected wallpaper's saved preset (favorite or remembered) is the source of truth;
++  // otherwise the live global theme is.
+   WallpaperFavorite theme =
+       (m_config != nullptr) ? wallpaperFavoriteFromTheme(m_config->config().theme) : WallpaperFavorite{};
+   if (m_config != nullptr) {
+     if (const std::string path = selectedWallpaperPath(); !path.empty()) {
+-      if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(path); favorite != nullptr) {
+-        theme = *favorite;
++      if (const WallpaperFavorite* preset = m_config->wallpaperTheme(path); preset != nullptr) {
++        theme = *preset;
+       }
+     }
+   }
+@@ -1451,13 +1452,17 @@ void WallpaperPanel::applyThemeFromControls() {
+     return;
+   }
+ 
+-  // No favorite target, so behave like the Settings window and change the global theme only.
++  // No favorite target, so change the global theme like the Settings window. When a wallpaper is
++  // selected, also remember this preset for it so re-selecting the wallpaper restores the colors.
+   if (theme.themeMode.has_value()) {
+     m_config->setThemeMode(*theme.themeMode);
+   }
+   if (theme.paletteSource.has_value()) {
+     (void)m_config->setThemeColorScheme(*theme.paletteSource, paletteSelectionValue(theme));
+   }
++  if (!path.empty()) {
++    m_config->rememberWallpaperTheme(path, theme);
++  }
+ }
+ 
+ void WallpaperPanel::syncThemeControls() {
+@@ -1630,11 +1635,12 @@ void WallpaperPanel::applyWallpaperPath(const std::string& path, const Wallpaper
+   syncBrowseChrome();
+ }
+ 
+-const WallpaperFavorite* WallpaperPanel::favoriteThemeToApply(std::string_view path) const {
+-  if (m_config == nullptr || !m_config->isWallpaperFavorite(path)) {
++const WallpaperFavorite* WallpaperPanel::themeToApplyForPath(std::string_view path) const {
++  if (m_config == nullptr) {
+     return nullptr;
+   }
+-  return m_config->wallpaperFavorite(path);
++  // A starred favorite preset, else a remembered per-wallpaper preset (nullptr when neither).
++  return m_config->wallpaperTheme(path);
+ }
+ 
+ WallpaperFavorite WallpaperPanel::themeFromControls() const {
+@@ -2010,7 +2016,7 @@ void WallpaperPanel::applyWallpaperFromEntry(const WallpaperEntry& entry) {
+   }
+ 
+   const std::string path = entry.absPath.string();
+-  applyWallpaperPath(path, favoriteThemeToApply(path));
++  applyWallpaperPath(path, themeToApplyForPath(path));
+   kLog.info(
+       "applied wallpaper {} to {}", path,
+       m_selectedMonitorIndex == 0 ? "ALL" : m_monitorChoices[m_selectedMonitorIndex].connector
+diff --git a/src/shell/wallpaper/panel/wallpaper_panel.h b/src/shell/wallpaper/panel/wallpaper_panel.h
+index b775808..62301f0 100644
+--- a/src/shell/wallpaper/panel/wallpaper_panel.h
++++ b/src/shell/wallpaper/panel/wallpaper_panel.h
+@@ -84,7 +84,7 @@ private:
+   void navigateUp();
+   void applyWallpaperFromEntry(const WallpaperEntry& entry);
+   void applyWallpaperPath(const std::string& path, const WallpaperFavorite* applyTheme);
+-  const WallpaperFavorite* favoriteThemeToApply(std::string_view path) const;
++  const WallpaperFavorite* themeToApplyForPath(std::string_view path) const;
+   WallpaperFavorite themeFromControls() const;
+   WallpaperFavorite activeThemeSettings() const;
+   void applyThemeFromControls();
+diff --git a/src/shell/wallpaper/wallpaper.cpp b/src/shell/wallpaper/wallpaper.cpp
+index ef101d9..ab7c762 100644
+--- a/src/shell/wallpaper/wallpaper.cpp
++++ b/src/shell/wallpaper/wallpaper.cpp
+@@ -667,7 +667,8 @@ void Wallpaper::applyResolvedWallpaper(const std::optional<std::string>& connect
+   }
+   notifyKdePlasmaWallpaper(resolvedPath, connector.value_or(""), output);
+ 
+-  if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(resolvedPath); favorite != nullptr) {
++  // Favorite preset or remembered per-wallpaper preset (local patch) to apply alongside the image.
++  if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(resolvedPath); favorite != nullptr) {
+     if (connector.has_value()) {
+       m_config->applyWallpaperSelection(connector, resolvedPath, favorite, {});
+       return;
+@@ -992,7 +993,7 @@ void Wallpaper::applyStartupAutomation(std::int64_t secondStamp) {
+         continue;
+       }
+ 
+-      if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(picked); favorite != nullptr) {
++      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+         m_config->applyWallpaperSelection(output.connectorName, picked, favorite, {});
+       } else {
+         m_config->setWallpaperPath(output.connectorName, picked);
+@@ -1032,7 +1033,7 @@ void Wallpaper::applyStartupAutomation(std::int64_t secondStamp) {
+           for (const auto& connector : connectors) {
+             m_pendingStartupChanges.push_back({.path = picked, .connector = connector});
+           }
+-          if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(picked); favorite != nullptr) {
++          if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+             m_config->applyWallpaperSelection(std::nullopt, picked, favorite, connectors);
+           } else {
+             for (const auto& connector : connectors) {
+@@ -1100,7 +1101,7 @@ void Wallpaper::runAutomation(std::int64_t secondStamp) {
+       if (picked.empty() || picked == currentPath) {
+         continue;
+       }
+-      if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(picked); favorite != nullptr) {
++      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+         m_config->applyWallpaperSelection(inst->connectorName, picked, favorite, {});
+       } else {
+         m_config->setWallpaperPath(inst->connectorName, picked);
+@@ -1116,7 +1117,7 @@ void Wallpaper::runAutomation(std::int64_t secondStamp) {
+       const std::string picked =
+           pickAutomationWallpaperPath(automation, std::move(candidates), currentDefault, kGlobalShuffleScope, dir);
+       if (!picked.empty()) {
+-        if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(picked); favorite != nullptr) {
++        if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+           std::vector<std::string> connectors;
+           connectors.reserve(m_instances.size());
+           for (const auto& inst : m_instances) {
+diff --git a/tests/config_wallpaper_precedence_test.cpp b/tests/config_wallpaper_precedence_test.cpp
+index d691a7b..4ec211d 100644
+--- a/tests/config_wallpaper_precedence_test.cpp
++++ b/tests/config_wallpaper_precedence_test.cpp
+@@ -242,6 +242,75 @@ namespace {
+     std::filesystem::remove_all(root);
+   }
+ 
++  // Local patch: a per-wallpaper palette preset is remembered and restored, unless the wallpaper is
++  // starred (the favorite wins) or remembering is turned off.
++  void checkWallpaperThemeMemory() {
++    const std::filesystem::path root =
++        std::filesystem::temp_directory_path() / ("noctalia-wallpaper-memory-" + std::to_string(::getpid()));
++    std::filesystem::remove_all(root);
++    std::filesystem::create_directories(root / "config" / "noctalia");
++    std::filesystem::create_directories(root / "state" / "noctalia");
++    std::filesystem::create_directories(root / "data");
++    ::setenv("NOCTALIA_CONFIG_HOME", (root / "config").c_str(), 1);
++    ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
++    ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
++
++    WallpaperFavorite preset;
++    preset.themeMode = ThemeMode::Light;
++    preset.paletteSource = PaletteSource::Builtin;
++    preset.builtinPalette = "Noctalia";
++
++    {
++      ConfigService config;
++      TEST_CHECK(config.config().wallpaper.rememberTheme);
++      config.rememberWallpaperTheme("/tmp/memory.png", preset);
++      // A second entry that is never starred, to test the disabled case below.
++      config.rememberWallpaperTheme("/tmp/keep.png", preset);
++
++      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
++      TEST_CHECK(remembered != nullptr);
++      if (remembered != nullptr) {
++        TEST_CHECK(remembered->themeMode == ThemeMode::Light);
++        TEST_CHECK(remembered->paletteSource == PaletteSource::Builtin);
++        TEST_CHECK(remembered->builtinPalette == "Noctalia");
++      }
++      // No favorite here, so `wallpaperTheme` falls back to the remembered preset.
++      TEST_CHECK(config.wallpaperTheme("/tmp/memory.png") != nullptr);
++    }
++
++    // Survives a reload (persisted under [[wallpaper.theme_memory]]).
++    {
++      ConfigService config;
++      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
++      TEST_CHECK(remembered != nullptr && remembered->builtinPalette == "Noctalia");
++      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
++
++      // Starring wins over the remembered preset: the favorite (no preset) is what gets applied.
++      config.addWallpaperFavorite("/tmp/memory.png");
++      const WallpaperFavorite* starred = config.wallpaperTheme("/tmp/memory.png");
++      TEST_CHECK(starred != nullptr && !starred->themeMode.has_value());
++    }
++
++    // Turning remembering off ignores stored presets and stops recording new ones.
++    {
++      std::ofstream out(root / "config" / "noctalia" / "config.toml", std::ios::trunc);
++      out << "[wallpaper]\nremember_theme = false\n";
++    }
++    {
++      ConfigService config;
++      TEST_CHECK(!config.config().wallpaper.rememberTheme);
++      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/keep.png") == nullptr);
++      TEST_CHECK(config.wallpaperTheme("/tmp/keep.png") == nullptr);
++      config.rememberWallpaperTheme("/tmp/other.png", preset);
++      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
++    }
++
++    ::unsetenv("NOCTALIA_CONFIG_HOME");
++    ::unsetenv("NOCTALIA_STATE_HOME");
++    ::unsetenv("NOCTALIA_DATA_HOME");
++    std::filesystem::remove_all(root);
++  }
++
+ } // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -253,6 +322,7 @@ int main(int argc, char** argv) {
+   checkDirectoryExpandsEnvVars();
+   checkFavoriteThemeModeOverride();
+   checkFavoriteKeepsConfiguredPathOnSave();
++  checkWallpaperThemeMemory();
+ 
+   return 0;
+ }

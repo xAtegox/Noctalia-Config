@@ -20,12 +20,20 @@ wallpaper_changed = "$HOME/.config/scripts/images-photos-wallpapers/loadouts-way
 theme_mode_changed = [
     "$HOME/.config/scripts/system/luciole-apply-mode",
     "$HOME/.config/scripts/system/noctalia-browser-theme",
+    # Push the built-in pywal scheme's light/dark variant into wal so terminals
+    # switch with the mode too (no-op for Wallpaper/Community/Custom sources).
+    "$HOME/.config/scripts/system/noctalia-pywal-scheme-sync",
 ]
 
 # Fires once the palette is resolved and terminal templates are updated, i.e.
 # whenever kitty's bar.conf has just been rewritten. Same job as above, so a
-# wallpaper change reaches the browser without waiting for a mode flip.
-colors_changed = "$HOME/.config/scripts/system/noctalia-browser-theme"
+# wallpaper change reaches the browser without waiting for a mode flip. The
+# scheme-sync job mirrors an active "Built-in" pywal scheme into wal so the
+# wal-driven apps (kitty ANSI, dunst, dmenu, dwm/dwl) follow the scheme too.
+colors_changed = [
+    "$HOME/.config/scripts/system/noctalia-browser-theme",
+    "$HOME/.config/scripts/system/noctalia-pywal-scheme-sync",
+]
 
 # Session-start jobs (dwm-autostart equivalents):
 started = [
@@ -37,6 +45,8 @@ started = [
     # sure the browser theme file exists even before the first hook fires.
     "$HOME/.config/scripts/system/luciole-apply-mode",
     "$HOME/.config/scripts/system/noctalia-browser-theme",
+    # If a "Built-in" pywal scheme is active, push it into wal at boot too.
+    "$HOME/.config/scripts/system/noctalia-pywal-scheme-sync",
     # Mirror desktop widgets onto every connected monitor (scaled per monitor);
     # leaves settings.toml untouched when only the base monitor is present.
     "$HOME/.config/scripts/system/noctalia-desktop-widgets-per-monitor",
@@ -56,8 +66,9 @@ hide_when_empty = true
 
 # Theme Umbriel + kitty chrome + Doom Emacs from Noctalia's wallpaper palette:
 #   - umbriel: tabs, title bars, overview, borders follow the wallpaper
-#   - kitty: bar background/foreground/accent (kitty-bar.conf), ANSI 16 stays
-#     pywal (wal colors-kitty.conf loads first in kitty.conf)
+#   - kitty: bar chrome (kitty-bar.conf) + full theme incl. ANSI. settings.toml
+#     enables the builtin "kitty"/"ghostty" templates, so ANSI comes from
+#     Noctalia (themes/noctalia.conf is included last, overriding wal)
 #   - emacs: noctalia-theme (bar colors) with 16 ANSI from pywal, but when the
 #     palette source is the custom "Pywal" palette the emacs-apply-noctalia
 #     post_hook loads the original pywal scheme (ewal-doom-one) instead

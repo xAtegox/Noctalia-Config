@@ -501,7 +501,7 @@ disk_poll_seconds = 30
 gpu_vram_activity_threshold = 70
 
 [theme]
-builtin = "doom-zenburn"
+builtin = "template"
 community_palette = "Oxocarbon"
 custom_palette = "Pywal Colorthief"
 mode = "dark"
@@ -519,19 +519,73 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     recursive = true
 
     [wallpaper.default]
-    path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
 
     [wallpaper.last]
-    path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
 
     [wallpaper.monitors.HDMI-A-1]
-    path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
 
     [wallpaper.monitors.X11-1]
     path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
 
     [wallpaper.monitors.eDP-2]
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorthief"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorthief"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Forest_Bridge.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Gray Ink.jpeg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Next_Heir.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Haishoku"
+    palette_source = "custom"
     path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Snowy Vilage.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/budha-birds.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/lingyintemple.jpg"
+    theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Haishoku"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/seagul.jpg"
+    theme_mode = "dark"
 
 [widget.bluetooth.actions]
 middle = "exec kitty bluetui"

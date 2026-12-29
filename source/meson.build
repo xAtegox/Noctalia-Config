@@ -1288,6 +1288,7 @@ if build_tests
     'event_link',
     'event_merge',
     'ext_toplevel_capture_target',
+    'external_palettes_light_dark',
     'fcitx_status',
     'format_units',
     'freedesktop_key_file',

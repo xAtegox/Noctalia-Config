@@ -54,6 +54,34 @@ The 16 normal and bright terminal colors have badges numbered **1-16**, alongsid
 
 The inspector follows **Theme Mode**, which controls generated templates, and updates when the resolved palette changes. If **Shell Theme Mode** differs from Theme Mode, the preview can differ from the shell's own colors. The description shows which mode is being inspected. Missing tokens are shown as **Unavailable**.
 
+## Built-in Palettes from Disk (local patch)
+
+This build also lists pywal-style colorscheme JSON files as **Built-in** palettes,
+on top of the compiled-in ones. Point `[theme].builtin_palette_dirs` at one or
+more folders of `*.json` schemes:
+
+```toml
+[theme]
+builtin_palette_dirs = [
+  "~/.config/wal/colorschemes/dark",
+  "~/.config/wal/colorschemes/light",
+]
+```
+
+- Each `*.json` becomes a palette named after the file (`doom-one.json` → **doom-one**). A file whose name collides with a compiled built-in is skipped.
+- A directory whose final path component is exactly `dark` or `light` (case-insensitive) feeds only that theme mode. Two files with the same name in a `dark/` and a `light/` folder are merged into one palette with separate dark and light variants, so flipping **Theme Mode** swaps them. A name present on only one side is used for both modes.
+- These files are pywal schemes (`special` + `colors.color0..15`), not Noctalia palettes. Noctalia derives its roles from them: `background` → `surface`, `foreground` → `on_surface`, `blue` → `primary`, `green` → `secondary`, `cyan` → `tertiary` and `hover`, `red` → `error`, `black` → `surface_container`, `white` → `on_surface_variant`, bright `black` → `outline_variant`, and the 16 ANSI colors feed the terminal palette. Each `on_*` color is picked automatically (black or white) for contrast.
+- Noctalia tolerates `//` and `/* */` comments in these files. The `wal` CLI does not — it uses a strict JSON parser — so keep a scheme comment-free if you also apply it with `wal --theme`.
+
+Because `surface_container` comes from `black` and `on_surface_variant` from
+`white`, a **light** variant must set `black` to a light container color and
+`white` to a dark muted-text color — not a literal black and white.
+
+A `template.json` scaffold is kept in the configured `dark/` and `light/`
+folders (same file name, so they merge into one **template** palette); copy it
+to start a new scheme. A companion `TEMPLATE.md` next to them documents where
+each color ends up.
+
 ## Custom Palette Files
 
 When `source = "custom"`, `custom_palette` names a JSON file in the Noctalia config directory's `palettes/` folder:

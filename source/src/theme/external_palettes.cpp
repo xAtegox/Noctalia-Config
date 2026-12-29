@@ -6,6 +6,7 @@
 #include "theme/contrast.h"
 #include "theme/fixed_palette.h"
 #include "util/file_utils.h"
+#include "util/string_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <sstream>
@@ -87,7 +89,9 @@ namespace noctalia::theme {
       try {
         std::stringstream buffer;
         buffer << in.rdbuf();
-        root = nlohmann::json::parse(buffer.str());
+        // ignore_comments = true, so a scheme can be annotated with // or /* */ notes
+        // (the template.json files rely on it). Plain pywal JSON is unaffected.
+        root = nlohmann::json::parse(buffer.str(), nullptr, true, true);
       } catch (const std::exception&) {
         return std::nullopt;
       }
@@ -165,9 +169,26 @@ namespace noctalia::theme {
           .cursor = toGlobal(cursor),
       };
 
-      // Pywal schemes carry one mode only (the folder decides whether it is dark or light);
-      // apply the same palette in both so the scheme looks identical whatever the theme mode is.
+      // Pywal schemes carry one mode only; which mode a file belongs to is decided by the
+      // directory it sits in (dark/ or light/), not by its contents.
       return FixedPaletteMode{.palette = fixed, .terminal = terminal};
+    }
+
+    // Which theme mode a scanned directory feeds. pywal ships colorschemes under
+    // `colorschemes/dark` and `colorschemes/light`; a directory whose final path
+    // component is exactly "dark" or "light" (case-insensitive) feeds only that
+    // mode. Anything else feeds both, so a single unsplit folder behaves as before.
+    enum class DirMode { Dark, Light, Both };
+
+    DirMode dirModeFor(const std::filesystem::path& dir) {
+      const std::string leaf = StringUtils::toLower(dir.filename().string());
+      if (leaf == "light") {
+        return DirMode::Light;
+      }
+      if (leaf == "dark") {
+        return DirMode::Dark;
+      }
+      return DirMode::Both;
     }
 
     void rebuild() {
@@ -176,11 +197,20 @@ namespace noctalia::theme {
       owned.clear();
       combined.clear();
 
-      std::unordered_set<std::string> seen;
+      std::unordered_set<std::string> builtinNames;
       for (const auto& builtin : builtinPalettes()) {
-        seen.insert(std::string(builtin.name));
+        builtinNames.insert(std::string(builtin.name));
         combined.push_back(builtin);
       }
+
+      // Collect variants per name across every directory first: a name can come from a
+      // dark-only folder, a light-only folder, or both (same file name in each). The two
+      // sides are merged into a single BuiltinPalette so a mode flip swaps the variant.
+      struct Variants {
+        std::optional<FixedPaletteMode> dark;
+        std::optional<FixedPaletteMode> light;
+      };
+      std::map<std::string, Variants> variants;
 
       for (const std::string& rawDir : dirsStore()) {
         if (rawDir.empty()) {
@@ -191,6 +221,10 @@ namespace noctalia::theme {
         if (!std::filesystem::is_directory(dir, ec) || ec) {
           continue;
         }
+
+        const DirMode dirMode = dirModeFor(dir);
+        const bool wantDark = dirMode != DirMode::Light;
+        const bool wantLight = dirMode != DirMode::Dark;
 
         std::vector<std::filesystem::path> files;
         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
@@ -210,23 +244,45 @@ namespace noctalia::theme {
         std::size_t loaded = 0;
         for (const auto& file : files) {
           std::string name = file.stem().string();
-          if (name.empty() || seen.contains(name)) {
+          if (name.empty() || builtinNames.contains(name)) {
+            continue;
+          }
+          Variants& slot = variants[name];
+          const bool needDark = wantDark && !slot.dark.has_value();
+          const bool needLight = wantLight && !slot.light.has_value();
+          if (!needDark && !needLight) {
             continue;
           }
           std::optional<FixedPaletteMode> mode = loadPywalScheme(file);
           if (!mode.has_value()) {
             continue;
           }
-          owned.push_back(OwnedPalette{.name = std::move(name), .palette = BuiltinPalette{}});
-          OwnedPalette& entry = owned.back();
-          entry.palette.name = entry.name;
-          entry.palette.dark = *mode;
-          entry.palette.light = *mode;
-          seen.insert(entry.name);
-          combined.push_back(entry.palette);
-          ++loaded;
+          if (needDark) {
+            slot.dark = *mode;
+            ++loaded;
+          }
+          if (needLight) {
+            slot.light = *mode;
+            ++loaded;
+          }
         }
-        kLog.info("loaded {} external palette(s) from '{}'", loaded, dir.string());
+        if (loaded > 0) {
+          kLog.info("loaded {} external palette variant(s) from '{}'", loaded, dir.string());
+        }
+      }
+
+      // std::map keeps the merge deterministic (name order). A name present on only one
+      // side falls back to that side for both modes; a Both-mode folder fills both.
+      for (const auto& [name, slot] : variants) {
+        if (!slot.dark.has_value() && !slot.light.has_value()) {
+          continue;
+        }
+        owned.push_back(OwnedPalette{.name = name, .palette = BuiltinPalette{}});
+        OwnedPalette& entry = owned.back();
+        entry.palette.name = entry.name;
+        entry.palette.dark = slot.dark.has_value() ? *slot.dark : *slot.light;
+        entry.palette.light = slot.light.has_value() ? *slot.light : *slot.dark;
+        combined.push_back(entry.palette);
       }
     }
 

@@ -242,6 +242,75 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
+  // Local patch: a per-wallpaper palette preset is remembered and restored, unless the wallpaper is
+  // starred (the favorite wins) or remembering is turned off.
+  void checkWallpaperThemeMemory() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / ("noctalia-wallpaper-memory-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config" / "noctalia");
+    std::filesystem::create_directories(root / "state" / "noctalia");
+    std::filesystem::create_directories(root / "data");
+    ::setenv("NOCTALIA_CONFIG_HOME", (root / "config").c_str(), 1);
+    ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
+    ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
+
+    WallpaperFavorite preset;
+    preset.themeMode = ThemeMode::Light;
+    preset.paletteSource = PaletteSource::Builtin;
+    preset.builtinPalette = "Noctalia";
+
+    {
+      ConfigService config;
+      TEST_CHECK(config.config().wallpaper.rememberTheme);
+      config.rememberWallpaperTheme("/tmp/memory.png", preset);
+      // A second entry that is never starred, to test the disabled case below.
+      config.rememberWallpaperTheme("/tmp/keep.png", preset);
+
+      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
+      TEST_CHECK(remembered != nullptr);
+      if (remembered != nullptr) {
+        TEST_CHECK(remembered->themeMode == ThemeMode::Light);
+        TEST_CHECK(remembered->paletteSource == PaletteSource::Builtin);
+        TEST_CHECK(remembered->builtinPalette == "Noctalia");
+      }
+      // No favorite here, so `wallpaperTheme` falls back to the remembered preset.
+      TEST_CHECK(config.wallpaperTheme("/tmp/memory.png") != nullptr);
+    }
+
+    // Survives a reload (persisted under [[wallpaper.theme_memory]]).
+    {
+      ConfigService config;
+      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
+      TEST_CHECK(remembered != nullptr && remembered->builtinPalette == "Noctalia");
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
+
+      // Starring wins over the remembered preset: the favorite (no preset) is what gets applied.
+      config.addWallpaperFavorite("/tmp/memory.png");
+      const WallpaperFavorite* starred = config.wallpaperTheme("/tmp/memory.png");
+      TEST_CHECK(starred != nullptr && !starred->themeMode.has_value());
+    }
+
+    // Turning remembering off ignores stored presets and stops recording new ones.
+    {
+      std::ofstream out(root / "config" / "noctalia" / "config.toml", std::ios::trunc);
+      out << "[wallpaper]\nremember_theme = false\n";
+    }
+    {
+      ConfigService config;
+      TEST_CHECK(!config.config().wallpaper.rememberTheme);
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/keep.png") == nullptr);
+      TEST_CHECK(config.wallpaperTheme("/tmp/keep.png") == nullptr);
+      config.rememberWallpaperTheme("/tmp/other.png", preset);
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
+    }
+
+    ::unsetenv("NOCTALIA_CONFIG_HOME");
+    ::unsetenv("NOCTALIA_STATE_HOME");
+    ::unsetenv("NOCTALIA_DATA_HOME");
+    std::filesystem::remove_all(root);
+  }
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -253,6 +322,7 @@ int main(int argc, char** argv) {
   checkDirectoryExpandsEnvVars();
   checkFavoriteThemeModeOverride();
   checkFavoriteKeepsConfiguredPathOnSave();
+  checkWallpaperThemeMemory();
 
   return 0;
 }

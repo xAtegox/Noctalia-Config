@@ -1,0 +1,383 @@
+# Local patch 3: pywal dark/light schemes.
+#
+# Apply AFTER noctalia-builtin-pywal-palettes.patch (it extends that patch's
+# external palette loader). Independent of the wallpaper-memory patch, but its
+# config_types.h hunk may apply at an offset if that patch is applied first.
+# Written against Noctalia v5.7.0-21 (8acaa217ab34).
+#
+# Behavior: a directory whose final path component is "dark" or "light" feeds
+# only that theme mode. A scheme with the same file name in both folders is
+# merged into one built-in palette with separate dark/light variants, so a mode
+# flip swaps them. A name present on only one side is used for both modes.
+# Scheme JSON may contain // and /* */ comments (Noctalia ignores them; the
+# wal CLI does not, so keep wal-applied schemes comment-free). The default
+# [theme].builtin_palette_dirs lists both the user's dark/ and light/ folders.
+#
+# Integration points:
+#   src/theme/external_palettes.cpp   dark/light dir merge + comment-tolerant parse
+#   src/theme/external_palettes.h     header docs
+#   src/config/config_types.h         default builtin_palette_dirs include light/
+#   meson.build                       register external_palettes_light_dark test
+#   tests/external_palettes_light_dark_test.cpp
+#   docs/user/theming/palette.mdx     user docs
+#
+diff --git a/src/config/config_types.h b/src/config/config_types.h
+index 7578ad6..273da1d 100644
+--- a/src/config/config_types.h
++++ b/src/config/config_types.h
+@@ -1880,9 +1883,11 @@ struct ThemeConfig {
+   std::string customPalette;
+   std::string wallpaperScheme = "m3-content";
+   // Directories scanned for extra "built-in" palettes (pywal-style colorscheme JSON).
+-  // Empty by default in upstream; this build seeds the user's pywal dark schemes folder.
++  // Empty by default in upstream; this build seeds the user's pywal schemes, split into
++  // dark/ and light/ so a mode flip swaps to the matching variant (same file name in both).
+   std::vector<std::string> builtinPaletteDirs = {
+       "/home/atego/Linux_Config/dotfiles/config-wal/.config/wal/colorschemes/dark",
++      "/home/atego/Linux_Config/dotfiles/config-wal/.config/wal/colorschemes/light",
+   };
+   ThemeMode mode = ThemeMode::Dark;
+   ShellThemeMode shellMode = ShellThemeMode::Follow;
+diff --git a/docs/user/theming/palette.mdx b/docs/user/theming/palette.mdx
+index 70ba3b7..976bd97 100644
+--- a/docs/user/theming/palette.mdx
++++ b/docs/user/theming/palette.mdx
+@@ -54,6 +54,34 @@ The 16 normal and bright terminal colors have badges numbered **1-16**, alongsid
+ 
+ The inspector follows **Theme Mode**, which controls generated templates, and updates when the resolved palette changes. If **Shell Theme Mode** differs from Theme Mode, the preview can differ from the shell's own colors. The description shows which mode is being inspected. Missing tokens are shown as **Unavailable**.
+ 
++## Built-in Palettes from Disk (local patch)
++
++This build also lists pywal-style colorscheme JSON files as **Built-in** palettes,
++on top of the compiled-in ones. Point `[theme].builtin_palette_dirs` at one or
++more folders of `*.json` schemes:
++
++```toml
++[theme]
++builtin_palette_dirs = [
++  "~/.config/wal/colorschemes/dark",
++  "~/.config/wal/colorschemes/light",
++]
++```
++
++- Each `*.json` becomes a palette named after the file (`doom-one.json` → **doom-one**). A file whose name collides with a compiled built-in is skipped.
++- A directory whose final path component is exactly `dark` or `light` (case-insensitive) feeds only that theme mode. Two files with the same name in a `dark/` and a `light/` folder are merged into one palette with separate dark and light variants, so flipping **Theme Mode** swaps them. A name present on only one side is used for both modes.
++- These files are pywal schemes (`special` + `colors.color0..15`), not Noctalia palettes. Noctalia derives its roles from them: `background` → `surface`, `foreground` → `on_surface`, `blue` → `primary`, `green` → `secondary`, `cyan` → `tertiary` and `hover`, `red` → `error`, `black` → `surface_container`, `white` → `on_surface_variant`, bright `black` → `outline_variant`, and the 16 ANSI colors feed the terminal palette. Each `on_*` color is picked automatically (black or white) for contrast.
++- Noctalia tolerates `//` and `/* */` comments in these files. The `wal` CLI does not — it uses a strict JSON parser — so keep a scheme comment-free if you also apply it with `wal --theme`.
++
++Because `surface_container` comes from `black` and `on_surface_variant` from
++`white`, a **light** variant must set `black` to a light container color and
++`white` to a dark muted-text color — not a literal black and white.
++
++A `template.json` scaffold is kept in the configured `dark/` and `light/`
++folders (same file name, so they merge into one **template** palette); copy it
++to start a new scheme. A companion `TEMPLATE.md` next to them documents where
++each color ends up.
++
+ ## Custom Palette Files
+ 
+ When `source = "custom"`, `custom_palette` names a JSON file in the Noctalia config directory's `palettes/` folder:
+diff --git a/meson.build b/meson.build
+index c47d47d..e0ec82d 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1288,6 +1288,7 @@ if build_tests
+     'event_link',
+     'event_merge',
+     'ext_toplevel_capture_target',
++    'external_palettes_light_dark',
+     'fcitx_status',
+     'format_units',
+     'freedesktop_key_file',
+diff --git a/src/theme/external_palettes.cpp b/src/theme/external_palettes.cpp
+index 8197657..b1264b8 100644
+--- a/src/theme/external_palettes.cpp
++++ b/src/theme/external_palettes.cpp
+@@ -6,6 +6,7 @@
+ #include "theme/contrast.h"
+ #include "theme/fixed_palette.h"
+ #include "util/file_utils.h"
++#include "util/string_utils.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -13,6 +14,7 @@
+ #include <exception>
+ #include <filesystem>
+ #include <fstream>
++#include <map>
+ #include <nlohmann/json.hpp>
+ #include <optional>
+ #include <sstream>
+@@ -87,7 +89,9 @@ namespace noctalia::theme {
+       try {
+         std::stringstream buffer;
+         buffer << in.rdbuf();
+-        root = nlohmann::json::parse(buffer.str());
++        // ignore_comments = true, so a scheme can be annotated with // or /* */ notes
++        // (the template.json files rely on it). Plain pywal JSON is unaffected.
++        root = nlohmann::json::parse(buffer.str(), nullptr, true, true);
+       } catch (const std::exception&) {
+         return std::nullopt;
+       }
+@@ -165,23 +169,49 @@ namespace noctalia::theme {
+           .cursor = toGlobal(cursor),
+       };
+ 
+-      // Pywal schemes carry one mode only (the folder decides whether it is dark or light);
+-      // apply the same palette in both so the scheme looks identical whatever the theme mode is.
++      // Pywal schemes carry one mode only; which mode a file belongs to is decided by the
++      // directory it sits in (dark/ or light/), not by its contents.
+       return FixedPaletteMode{.palette = fixed, .terminal = terminal};
+     }
+ 
++    // Which theme mode a scanned directory feeds. pywal ships colorschemes under
++    // `colorschemes/dark` and `colorschemes/light`; a directory whose final path
++    // component is exactly "dark" or "light" (case-insensitive) feeds only that
++    // mode. Anything else feeds both, so a single unsplit folder behaves as before.
++    enum class DirMode { Dark, Light, Both };
++
++    DirMode dirModeFor(const std::filesystem::path& dir) {
++      const std::string leaf = StringUtils::toLower(dir.filename().string());
++      if (leaf == "light") {
++        return DirMode::Light;
++      }
++      if (leaf == "dark") {
++        return DirMode::Dark;
++      }
++      return DirMode::Both;
++    }
++
+     void rebuild() {
+       auto& owned = ownedStore();
+       auto& combined = combinedStore();
+       owned.clear();
+       combined.clear();
+ 
+-      std::unordered_set<std::string> seen;
++      std::unordered_set<std::string> builtinNames;
+       for (const auto& builtin : builtinPalettes()) {
+-        seen.insert(std::string(builtin.name));
++        builtinNames.insert(std::string(builtin.name));
+         combined.push_back(builtin);
+       }
+ 
++      // Collect variants per name across every directory first: a name can come from a
++      // dark-only folder, a light-only folder, or both (same file name in each). The two
++      // sides are merged into a single BuiltinPalette so a mode flip swaps the variant.
++      struct Variants {
++        std::optional<FixedPaletteMode> dark;
++        std::optional<FixedPaletteMode> light;
++      };
++      std::map<std::string, Variants> variants;
++
+       for (const std::string& rawDir : dirsStore()) {
+         if (rawDir.empty()) {
+           continue;
+@@ -192,6 +222,10 @@ namespace noctalia::theme {
+           continue;
+         }
+ 
++        const DirMode dirMode = dirModeFor(dir);
++        const bool wantDark = dirMode != DirMode::Light;
++        const bool wantLight = dirMode != DirMode::Dark;
++
+         std::vector<std::filesystem::path> files;
+         for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+           if (ec) {
+@@ -210,23 +244,45 @@ namespace noctalia::theme {
+         std::size_t loaded = 0;
+         for (const auto& file : files) {
+           std::string name = file.stem().string();
+-          if (name.empty() || seen.contains(name)) {
++          if (name.empty() || builtinNames.contains(name)) {
++            continue;
++          }
++          Variants& slot = variants[name];
++          const bool needDark = wantDark && !slot.dark.has_value();
++          const bool needLight = wantLight && !slot.light.has_value();
++          if (!needDark && !needLight) {
+             continue;
+           }
+           std::optional<FixedPaletteMode> mode = loadPywalScheme(file);
+           if (!mode.has_value()) {
+             continue;
+           }
+-          owned.push_back(OwnedPalette{.name = std::move(name), .palette = BuiltinPalette{}});
+-          OwnedPalette& entry = owned.back();
+-          entry.palette.name = entry.name;
+-          entry.palette.dark = *mode;
+-          entry.palette.light = *mode;
+-          seen.insert(entry.name);
+-          combined.push_back(entry.palette);
+-          ++loaded;
++          if (needDark) {
++            slot.dark = *mode;
++            ++loaded;
++          }
++          if (needLight) {
++            slot.light = *mode;
++            ++loaded;
++          }
++        }
++        if (loaded > 0) {
++          kLog.info("loaded {} external palette variant(s) from '{}'", loaded, dir.string());
++        }
++      }
++
++      // std::map keeps the merge deterministic (name order). A name present on only one
++      // side falls back to that side for both modes; a Both-mode folder fills both.
++      for (const auto& [name, slot] : variants) {
++        if (!slot.dark.has_value() && !slot.light.has_value()) {
++          continue;
+         }
+-        kLog.info("loaded {} external palette(s) from '{}'", loaded, dir.string());
++        owned.push_back(OwnedPalette{.name = name, .palette = BuiltinPalette{}});
++        OwnedPalette& entry = owned.back();
++        entry.palette.name = entry.name;
++        entry.palette.dark = slot.dark.has_value() ? *slot.dark : *slot.light;
++        entry.palette.light = slot.light.has_value() ? *slot.light : *slot.dark;
++        combined.push_back(entry.palette);
+       }
+     }
+ 
+diff --git a/src/theme/external_palettes.h b/src/theme/external_palettes.h
+index 3433ac4..4adf03a 100644
+--- a/src/theme/external_palettes.h
++++ b/src/theme/external_palettes.h
+@@ -15,6 +15,12 @@ namespace noctalia::theme {
+   // so it shows up wherever the compiled-in built-ins do. The directories come
+   // from `[theme].builtin_palette_dirs` and are pushed in by ConfigService on
+   // every (re)load; the scan itself is lazy and cached until the list changes.
++  //
++  // A directory whose final path component is "dark" or "light" (case-insensitive)
++  // feeds only that mode. Two files with the same name in a dark/ and a light/
++  // directory are merged into one palette with separate dark/light variants, so a
++  // light/dark theme flip swaps them. A name found on only one side is used for
++  // both modes. `//` and `/* */` comments are allowed in the JSON.
+ 
+   // Replaces the scanned directory list. Cheap no-op when the list is unchanged.
+   // Main thread only, like the rest of the theme services.
+diff --git a/tests/external_palettes_light_dark_test.cpp b/tests/external_palettes_light_dark_test.cpp
+new file mode 100644
+index 0000000..3c885db
+--- /dev/null
++++ b/tests/external_palettes_light_dark_test.cpp
+@@ -0,0 +1,117 @@
++#include "render/core/color.h"
++#include "tests/test_check.h"
++#include "theme/external_palettes.h"
++
++#include <algorithm>
++#include <array>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <string_view>
++#include <unistd.h>
++#include <vector>
++
++namespace {
++
++  using noctalia::theme::allBuiltinPalettes;
++  using noctalia::theme::findAnyBuiltinPalette;
++  using noctalia::theme::setExternalBuiltinPaletteDirs;
++
++  class TempDir {
++  public:
++    TempDir() {
++      std::string pattern = (std::filesystem::temp_directory_path() / "noctalia-external-palettes-XXXXXX").string();
++      std::array<char, 4096> buffer{};
++      TEST_CHECK(pattern.size() < buffer.size());
++      std::ranges::copy(pattern, buffer.begin());
++      const char* result = ::mkdtemp(buffer.data());
++      TEST_CHECK(result != nullptr);
++      m_path = result;
++      std::filesystem::create_directories(m_path / "dark");
++      std::filesystem::create_directories(m_path / "light");
++    }
++
++    ~TempDir() {
++      std::error_code ec;
++      std::filesystem::remove_all(m_path, ec);
++    }
++
++    TempDir(const TempDir&) = delete;
++    TempDir& operator=(const TempDir&) = delete;
++
++    const std::filesystem::path& path() const { return m_path; }
++
++  private:
++    std::filesystem::path m_path;
++  };
++
++  // A minimal pywal scheme whose color4 (blue -> Noctalia primary) is `blue`.
++  std::string scheme(std::string_view blue, std::string_view extra = "") {
++    std::string out = "{\n";
++    out += extra;
++    out += "  \"special\": {\"background\": \"#101010\", \"foreground\": \"#e0e0e0\", \"cursor\": \"#00ffff\"},\n";
++    out += "  \"colors\": {\n";
++    out += "    \"color0\": \"#000000\", \"color1\": \"#ff0000\", \"color2\": \"#00ff00\", \"color3\": \"#ffff00\",\n";
++    out += "    \"color4\": \"" + std::string(blue) + "\", \"color5\": \"#ff00ff\", \"color6\": \"#00ffff\", \"color7\": \"#ffffff\",\n";
++    out += "    \"color8\": \"#808080\", \"color9\": \"#ff8080\", \"color10\": \"#80ff80\", \"color11\": \"#ffff80\",\n";
++    out += "    \"color12\": \"#8080ff\", \"color13\": \"#ff80ff\", \"color14\": \"#80ffff\", \"color15\": \"#f8f8f8\"\n";
++    out += "  }\n}\n";
++    return out;
++  }
++
++  void write(const std::filesystem::path& path, std::string_view content) {
++    std::ofstream out(path);
++    TEST_CHECK(out.good());
++    out << content;
++  }
++
++  ::Color primaryOf(const noctalia::theme::BuiltinPalette& palette, bool light) {
++    return light ? palette.light.palette.primary : palette.dark.palette.primary;
++  }
++
++} // namespace
++
++int main() {
++  TempDir dir;
++
++  // Same file name in dark/ and light/: merged into one palette with two variants.
++  write(dir.path() / "dark" / "same.json", scheme("#1111ff"));
++  write(dir.path() / "light" / "same.json", scheme("#2222ee"));
++  // Only one side present: the missing side falls back to the other.
++  write(dir.path() / "dark" / "darkonly.json", scheme("#3333dd"));
++  write(dir.path() / "light" / "lightonly.json", scheme("#4444cc"));
++  // Comments must not stop a scheme from loading.
++  write(
++      dir.path() / "dark" / "commented.json", scheme("#5555bb", "  // leading line comment\n  /* block comment */\n")
++  );
++
++  setExternalBuiltinPaletteDirs({(dir.path() / "dark").string(), (dir.path() / "light").string()});
++
++  const auto* same = findAnyBuiltinPalette("same");
++  TEST_CHECK(same != nullptr);
++  if (same != nullptr) {
++    TEST_CHECK(primaryOf(*same, /*light=*/false) == hex("#1111ff"));
++    TEST_CHECK(primaryOf(*same, /*light=*/true) == hex("#2222ee"));
++  }
++
++  const auto* darkOnly = findAnyBuiltinPalette("darkonly");
++  TEST_CHECK(darkOnly != nullptr);
++  if (darkOnly != nullptr) {
++    TEST_CHECK(primaryOf(*darkOnly, false) == hex("#3333dd"));
++    TEST_CHECK(primaryOf(*darkOnly, true) == hex("#3333dd")); // light falls back to dark
++  }
++
++  const auto* lightOnly = findAnyBuiltinPalette("lightonly");
++  TEST_CHECK(lightOnly != nullptr);
++  if (lightOnly != nullptr) {
++    TEST_CHECK(primaryOf(*lightOnly, true) == hex("#4444cc"));
++    TEST_CHECK(primaryOf(*lightOnly, false) == hex("#4444cc")); // dark falls back to light
++  }
++
++  TEST_CHECK(findAnyBuiltinPalette("commented") != nullptr);
++
++  // The compiled-in built-ins are still present and come first.
++  TEST_CHECK(!allBuiltinPalettes().empty());
++  TEST_CHECK(allBuiltinPalettes().front().name == "Ayu");
++  TEST_CHECK(findAnyBuiltinPalette("Noctalia") != nullptr);
++}

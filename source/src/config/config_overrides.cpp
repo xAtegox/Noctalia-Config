@@ -2329,6 +2329,78 @@ void ConfigService::setWallpaperPath(const std::optional<std::string>& connector
   }
 }
 
+namespace {
+  // One [[wallpaper.favorite]] / [[wallpaper.theme_memory]] entry. Returns an entry with an empty
+  // path when the table is unusable, which callers skip.
+  WallpaperFavorite wallpaperFavoriteFromToml(const toml::table& tbl) {
+    WallpaperFavorite favorite;
+    if (auto path = tbl["path"].value<std::string>()) {
+      favorite.path = FileUtils::normalizeWallpaperPath(FileUtils::expandEnvVars(*path));
+      favorite.configuredPath = *path;
+    }
+    if (favorite.path.empty()) {
+      return favorite;
+    }
+    if (auto modeKey = tbl["theme_mode"].value<std::string>()) {
+      if (auto parsed = enumFromKey(kThemeModes, *modeKey)) {
+        favorite.themeMode = parsed;
+      }
+    }
+    if (auto sourceKey = tbl["palette_source"].value<std::string>()) {
+      if (auto parsed = enumFromKey(kPaletteSources, *sourceKey)) {
+        favorite.paletteSource = parsed;
+      }
+    }
+    if (auto v = tbl["builtin_palette"].value<std::string>()) {
+      favorite.builtinPalette = *v;
+    }
+    if (auto v = tbl["community_palette"].value<std::string>()) {
+      favorite.communityPalette = *v;
+    }
+    if (auto v = tbl["custom_palette"].value<std::string>()) {
+      favorite.customPalette = *v;
+    }
+    if (auto v = tbl["wallpaper_scheme"].value<std::string>()) {
+      favorite.wallpaperScheme = *v;
+    }
+    return favorite;
+  }
+
+  toml::table wallpaperFavoriteToToml(const WallpaperFavorite& favorite) {
+    toml::table entry;
+    entry.insert("path", favorite.configuredPath.empty() ? favorite.path : favorite.configuredPath);
+    if (favorite.themeMode.has_value()) {
+      entry.insert("theme_mode", std::string(enumToKey(kThemeModes, *favorite.themeMode)));
+    }
+    if (favorite.paletteSource.has_value()) {
+      entry.insert("palette_source", std::string(enumToKey(kPaletteSources, *favorite.paletteSource)));
+      switch (*favorite.paletteSource) {
+      case PaletteSource::Builtin:
+        if (!favorite.builtinPalette.empty()) {
+          entry.insert("builtin_palette", favorite.builtinPalette);
+        }
+        break;
+      case PaletteSource::Wallpaper:
+        if (!favorite.wallpaperScheme.empty()) {
+          entry.insert("wallpaper_scheme", favorite.wallpaperScheme);
+        }
+        break;
+      case PaletteSource::Community:
+        if (!favorite.communityPalette.empty()) {
+          entry.insert("community_palette", favorite.communityPalette);
+        }
+        break;
+      case PaletteSource::Custom:
+        if (!favorite.customPalette.empty()) {
+          entry.insert("custom_palette", favorite.customPalette);
+        }
+        break;
+      }
+    }
+    return entry;
+  }
+} // namespace
+
 void ConfigService::extractWallpaperFromOverrides() { extractWallpaperFromTable(m_overridesTable); }
 
 void ConfigService::extractWallpaperFromTable(const toml::table& table) {
@@ -2362,37 +2434,28 @@ void ConfigService::extractWallpaperFromTable(const toml::table& table) {
       if (favTbl == nullptr) {
         continue;
       }
-      WallpaperFavorite favorite;
-      if (auto path = (*favTbl)["path"].value<std::string>()) {
-        favorite.path = FileUtils::normalizeWallpaperPath(FileUtils::expandEnvVars(*path));
-        favorite.configuredPath = *path;
-      }
+      WallpaperFavorite favorite = wallpaperFavoriteFromToml(*favTbl);
       if (favorite.path.empty()) {
         continue;
       }
-      if (auto modeKey = (*favTbl)["theme_mode"].value<std::string>()) {
-        if (auto parsed = enumFromKey(kThemeModes, *modeKey)) {
-          favorite.themeMode = parsed;
-        }
-      }
-      if (auto sourceKey = (*favTbl)["palette_source"].value<std::string>()) {
-        if (auto parsed = enumFromKey(kPaletteSources, *sourceKey)) {
-          favorite.paletteSource = parsed;
-        }
-      }
-      if (auto v = (*favTbl)["builtin_palette"].value<std::string>()) {
-        favorite.builtinPalette = *v;
-      }
-      if (auto v = (*favTbl)["community_palette"].value<std::string>()) {
-        favorite.communityPalette = *v;
-      }
-      if (auto v = (*favTbl)["custom_palette"].value<std::string>()) {
-        favorite.customPalette = *v;
-      }
-      if (auto v = (*favTbl)["wallpaper_scheme"].value<std::string>()) {
-        favorite.wallpaperScheme = *v;
-      }
       m_wallpaperFavorites.push_back(std::move(favorite));
+    }
+  }
+
+  // Local patch: per-wallpaper palette memory.
+  m_wallpaperThemeMemory.clear();
+  if (const auto* memory = table["wallpaper"]["theme_memory"].as_array()) {
+    for (const auto& node : *memory) {
+      const auto* memTbl = node.as_table();
+      if (memTbl == nullptr) {
+        continue;
+      }
+      WallpaperFavorite remembered = wallpaperFavoriteFromToml(*memTbl);
+      if (remembered.path.empty()) {
+        continue;
+      }
+      remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
+      m_wallpaperThemeMemory[remembered.path] = std::move(remembered);
     }
   }
 }
@@ -2407,39 +2470,25 @@ void ConfigService::syncWallpaperFavoritesToOverridesTable() {
   toml::array favoritesArray;
   favoritesArray.reserve(m_wallpaperFavorites.size());
   for (const auto& favorite : m_wallpaperFavorites) {
-    toml::table entry;
-    entry.insert("path", favorite.configuredPath.empty() ? favorite.path : favorite.configuredPath);
-    if (favorite.themeMode.has_value()) {
-      entry.insert("theme_mode", std::string(enumToKey(kThemeModes, *favorite.themeMode)));
-    }
-    if (favorite.paletteSource.has_value()) {
-      entry.insert("palette_source", std::string(enumToKey(kPaletteSources, *favorite.paletteSource)));
-      switch (*favorite.paletteSource) {
-      case PaletteSource::Builtin:
-        if (!favorite.builtinPalette.empty()) {
-          entry.insert("builtin_palette", favorite.builtinPalette);
-        }
-        break;
-      case PaletteSource::Wallpaper:
-        if (!favorite.wallpaperScheme.empty()) {
-          entry.insert("wallpaper_scheme", favorite.wallpaperScheme);
-        }
-        break;
-      case PaletteSource::Community:
-        if (!favorite.communityPalette.empty()) {
-          entry.insert("community_palette", favorite.communityPalette);
-        }
-        break;
-      case PaletteSource::Custom:
-        if (!favorite.customPalette.empty()) {
-          entry.insert("custom_palette", favorite.customPalette);
-        }
-        break;
-      }
-    }
-    favoritesArray.push_back(std::move(entry));
+    favoritesArray.push_back(wallpaperFavoriteToToml(favorite));
   }
   wallpaperTbl->insert_or_assign("favorite", std::move(favoritesArray));
+}
+
+void ConfigService::syncWallpaperThemeMemoryToOverridesTable() {
+  auto* wallpaperTbl = ensureTable(m_overridesTable, "wallpaper");
+  if (m_wallpaperThemeMemory.empty()) {
+    wallpaperTbl->erase("theme_memory");
+    return;
+  }
+
+  toml::array memoryArray;
+  memoryArray.reserve(m_wallpaperThemeMemory.size());
+  for (const auto& [path, remembered] : m_wallpaperThemeMemory) {
+    (void)path;
+    memoryArray.push_back(wallpaperFavoriteToToml(remembered));
+  }
+  wallpaperTbl->insert_or_assign("theme_memory", std::move(memoryArray));
 }
 
 const std::vector<WallpaperFavorite>& ConfigService::wallpaperFavorites() const noexcept {
@@ -2634,6 +2683,59 @@ void ConfigService::setWallpaperFavoritePaletteSelection(std::string_view path, 
   if (!writeOverridesToFile()) {
     kLog.warn("failed to write {}", m_overridesPath);
     return;
+  }
+}
+
+const WallpaperFavorite* ConfigService::rememberedWallpaperTheme(std::string_view path) const {
+  if (!m_config.wallpaper.rememberTheme) {
+    return nullptr;
+  }
+  const std::string normalized = FileUtils::normalizeWallpaperPath(path);
+  const auto it = m_wallpaperThemeMemory.find(normalized);
+  return it == m_wallpaperThemeMemory.end() ? nullptr : &it->second;
+}
+
+const WallpaperFavorite* ConfigService::wallpaperTheme(std::string_view path) const {
+  // A starred favorite is the explicit choice and always wins over the remembered preset.
+  if (const WallpaperFavorite* favorite = wallpaperFavorite(path); favorite != nullptr) {
+    return favorite;
+  }
+  return rememberedWallpaperTheme(path);
+}
+
+void ConfigService::rememberWallpaperTheme(std::string_view path, const WallpaperFavorite& theme) {
+  if (m_overridesPath.empty() || !m_config.wallpaper.rememberTheme) {
+    return;
+  }
+
+  const std::string normalized = FileUtils::normalizeWallpaperPath(path);
+  if (normalized.empty() || isWallpaperFavorite(normalized)) {
+    return;
+  }
+
+  WallpaperFavorite remembered = theme;
+  remembered.path = normalized;
+  remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
+  // Nothing worth restoring (no palette source and no scheme) — drop any stale entry instead.
+  if (!remembered.paletteSource.has_value() && remembered.builtinPalette.empty() && remembered.wallpaperScheme.empty()
+      && remembered.communityPalette.empty() && remembered.customPalette.empty()) {
+    if (m_wallpaperThemeMemory.erase(normalized) == 0) {
+      return;
+    }
+    syncWallpaperThemeMemoryToOverridesTable();
+    (void)writeOverridesToFile();
+    return;
+  }
+
+  const auto it = m_wallpaperThemeMemory.find(normalized);
+  if (it != m_wallpaperThemeMemory.end() && it->second == remembered) {
+    return;
+  }
+  m_wallpaperThemeMemory[normalized] = std::move(remembered);
+
+  syncWallpaperThemeMemoryToOverridesTable();
+  if (!writeOverridesToFile()) {
+    kLog.warn("failed to write {}", m_overridesPath);
   }
 }
 

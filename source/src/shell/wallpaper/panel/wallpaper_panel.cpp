@@ -1420,13 +1420,14 @@ std::size_t WallpaperPanel::segmentForPaletteSource(PaletteSource source) const 
 }
 
 WallpaperFavorite WallpaperPanel::activeThemeSettings() const {
-  // A selected favorite wallpaper's saved preset is the source of truth; otherwise the live global theme is.
+  // A selected wallpaper's saved preset (favorite or remembered) is the source of truth;
+  // otherwise the live global theme is.
   WallpaperFavorite theme =
       (m_config != nullptr) ? wallpaperFavoriteFromTheme(m_config->config().theme) : WallpaperFavorite{};
   if (m_config != nullptr) {
     if (const std::string path = selectedWallpaperPath(); !path.empty()) {
-      if (const WallpaperFavorite* favorite = m_config->wallpaperFavorite(path); favorite != nullptr) {
-        theme = *favorite;
+      if (const WallpaperFavorite* preset = m_config->wallpaperTheme(path); preset != nullptr) {
+        theme = *preset;
       }
     }
   }
@@ -1451,12 +1452,16 @@ void WallpaperPanel::applyThemeFromControls() {
     return;
   }
 
-  // No favorite target, so behave like the Settings window and change the global theme only.
+  // No favorite target, so change the global theme like the Settings window. When a wallpaper is
+  // selected, also remember this preset for it so re-selecting the wallpaper restores the colors.
   if (theme.themeMode.has_value()) {
     m_config->setThemeMode(*theme.themeMode);
   }
   if (theme.paletteSource.has_value()) {
     (void)m_config->setThemeColorScheme(*theme.paletteSource, paletteSelectionValue(theme));
+  }
+  if (!path.empty()) {
+    m_config->rememberWallpaperTheme(path, theme);
   }
 }
 
@@ -1630,11 +1635,12 @@ void WallpaperPanel::applyWallpaperPath(const std::string& path, const Wallpaper
   syncBrowseChrome();
 }
 
-const WallpaperFavorite* WallpaperPanel::favoriteThemeToApply(std::string_view path) const {
-  if (m_config == nullptr || !m_config->isWallpaperFavorite(path)) {
+const WallpaperFavorite* WallpaperPanel::themeToApplyForPath(std::string_view path) const {
+  if (m_config == nullptr) {
     return nullptr;
   }
-  return m_config->wallpaperFavorite(path);
+  // A starred favorite preset, else a remembered per-wallpaper preset (nullptr when neither).
+  return m_config->wallpaperTheme(path);
 }
 
 WallpaperFavorite WallpaperPanel::themeFromControls() const {
@@ -2010,7 +2016,7 @@ void WallpaperPanel::applyWallpaperFromEntry(const WallpaperEntry& entry) {
   }
 
   const std::string path = entry.absPath.string();
-  applyWallpaperPath(path, favoriteThemeToApply(path));
+  applyWallpaperPath(path, themeToApplyForPath(path));
   kLog.info(
       "applied wallpaper {} to {}", path,
       m_selectedMonitorIndex == 0 ? "ALL" : m_monitorChoices[m_selectedMonitorIndex].connector

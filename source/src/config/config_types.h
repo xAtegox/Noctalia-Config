@@ -592,6 +592,9 @@ struct WallpaperConfig {
   std::string directoryLight;  // empty = directory
   std::string directoryDark;   // empty = directory
   bool perMonitorDirectories = false;
+  // Remember the palette source + selection used with each wallpaper and restore it when that
+  // wallpaper is selected again. Local patch; see docs/user/desktop/wallpaper.mdx.
+  bool rememberTheme = true;
   WallpaperAutomationConfig automation;
   std::vector<WallpaperMonitorOverride> monitorOverrides;
 
@@ -1880,9 +1883,11 @@ struct ThemeConfig {
   std::string customPalette;
   std::string wallpaperScheme = "m3-content";
   // Directories scanned for extra "built-in" palettes (pywal-style colorscheme JSON).
-  // Empty by default in upstream; this build seeds the user's pywal dark schemes folder.
+  // Empty by default in upstream; this build seeds the user's pywal schemes, split into
+  // dark/ and light/ so a mode flip swaps to the matching variant (same file name in both).
   std::vector<std::string> builtinPaletteDirs = {
       "/home/atego/Linux_Config/dotfiles/config-wal/.config/wal/colorschemes/dark",
+      "/home/atego/Linux_Config/dotfiles/config-wal/.config/wal/colorschemes/light",
   };
   ThemeMode mode = ThemeMode::Dark;
   ShellThemeMode shellMode = ShellThemeMode::Follow;
