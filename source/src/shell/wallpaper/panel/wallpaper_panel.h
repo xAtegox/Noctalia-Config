@@ -88,6 +88,7 @@ private:
   WallpaperFavorite themeFromControls() const;
   WallpaperFavorite activeThemeSettings() const;
   void applyThemeFromControls();
+  void applyThemeModeChange();
   void toggleFavoriteForPath(const std::string& path);
   void syncThemeControls();
   void syncFillModeControl();

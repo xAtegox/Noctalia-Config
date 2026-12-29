@@ -1071,8 +1071,22 @@ void ConfigService::setThemeMode(ThemeMode mode) {
     return;
   }
 
+  const bool modeChanged = m_config.theme.mode != mode;
   auto* themeTbl = ensureTable(m_overridesTable, "theme");
   themeTbl->insert_or_assign("mode", std::string(enumToKey(kThemeModes, mode)));
+
+  // Per-wallpaper palette memory: on a real mode change, restore the current wallpaper's remembered
+  // Custom palette for the new mode, if it has one. Only the Custom source is mode-split this way;
+  // other sources regenerate (wallpaper) or carry their own dark/light variant.
+  if (modeChanged) {
+    const WallpaperFavorite* remembered =
+        rememberedWallpaperTheme(getPaletteWallpaperPath(), mode, /*allowFallback=*/false);
+    if (remembered != nullptr && remembered->paletteSource == PaletteSource::Custom
+        && !remembered->customPalette.empty()) {
+      themeTbl->insert_or_assign("source", std::string(enumToKey(kPaletteSources, PaletteSource::Custom)));
+      themeTbl->insert_or_assign("custom_palette", remembered->customPalette);
+    }
+  }
 
   if (!writeOverridesToFile()) {
     kLog.warn("failed to write {}", m_overridesPath);
@@ -2442,7 +2456,7 @@ void ConfigService::extractWallpaperFromTable(const toml::table& table) {
     }
   }
 
-  // Local patch: per-wallpaper palette memory.
+  // Local patch: per-wallpaper palette memory, keyed by (path, mode).
   m_wallpaperThemeMemory.clear();
   if (const auto* memory = table["wallpaper"]["theme_memory"].as_array()) {
     for (const auto& node : *memory) {
@@ -2455,7 +2469,9 @@ void ConfigService::extractWallpaperFromTable(const toml::table& table) {
         continue;
       }
       remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
-      m_wallpaperThemeMemory[remembered.path] = std::move(remembered);
+      const ThemeMode key = remembered.themeMode.value_or(ThemeMode::Dark);
+      remembered.themeMode = key;
+      m_wallpaperThemeMemory[remembered.path][key] = std::move(remembered);
     }
   }
 }
@@ -2477,16 +2493,25 @@ void ConfigService::syncWallpaperFavoritesToOverridesTable() {
 
 void ConfigService::syncWallpaperThemeMemoryToOverridesTable() {
   auto* wallpaperTbl = ensureTable(m_overridesTable, "wallpaper");
-  if (m_wallpaperThemeMemory.empty()) {
+  std::size_t count = 0;
+  for (const auto& [path, modes] : m_wallpaperThemeMemory) {
+    (void)path;
+    count += modes.size();
+  }
+  if (count == 0) {
     wallpaperTbl->erase("theme_memory");
     return;
   }
 
   toml::array memoryArray;
-  memoryArray.reserve(m_wallpaperThemeMemory.size());
-  for (const auto& [path, remembered] : m_wallpaperThemeMemory) {
+  memoryArray.reserve(count);
+  for (const auto& [path, modes] : m_wallpaperThemeMemory) {
     (void)path;
-    memoryArray.push_back(wallpaperFavoriteToToml(remembered));
+    for (const auto& [mode, remembered] : modes) {
+      toml::table entry = wallpaperFavoriteToToml(remembered);
+      entry.insert_or_assign("theme_mode", std::string(enumToKey(kThemeModes, mode)));
+      memoryArray.push_back(std::move(entry));
+    }
   }
   wallpaperTbl->insert_or_assign("theme_memory", std::move(memoryArray));
 }
@@ -2686,24 +2711,44 @@ void ConfigService::setWallpaperFavoritePaletteSelection(std::string_view path, 
   }
 }
 
-const WallpaperFavorite* ConfigService::rememberedWallpaperTheme(std::string_view path) const {
+const WallpaperFavorite* ConfigService::rememberedWallpaperTheme(
+    std::string_view path, ThemeMode mode, bool allowFallback
+) const {
   if (!m_config.wallpaper.rememberTheme) {
     return nullptr;
   }
   const std::string normalized = FileUtils::normalizeWallpaperPath(path);
-  const auto it = m_wallpaperThemeMemory.find(normalized);
-  return it == m_wallpaperThemeMemory.end() ? nullptr : &it->second;
+  const auto outer = m_wallpaperThemeMemory.find(normalized);
+  if (outer == m_wallpaperThemeMemory.end()) {
+    return nullptr;
+  }
+  const auto& modes = outer->second;
+  // Exact mode first.
+  if (const auto it = modes.find(mode); it != modes.end()) {
+    return &it->second;
+  }
+  if (!allowFallback) {
+    return nullptr;
+  }
+  // Else an "auto" entry, else a lone entry (covers single-preset data).
+  if (const auto it = modes.find(ThemeMode::Auto); it != modes.end()) {
+    return &it->second;
+  }
+  if (modes.size() == 1) {
+    return &modes.begin()->second;
+  }
+  return nullptr;
 }
 
-const WallpaperFavorite* ConfigService::wallpaperTheme(std::string_view path) const {
+const WallpaperFavorite* ConfigService::wallpaperTheme(std::string_view path, ThemeMode mode) const {
   // A starred favorite is the explicit choice and always wins over the remembered preset.
   if (const WallpaperFavorite* favorite = wallpaperFavorite(path); favorite != nullptr) {
     return favorite;
   }
-  return rememberedWallpaperTheme(path);
+  return rememberedWallpaperTheme(path, mode);
 }
 
-void ConfigService::rememberWallpaperTheme(std::string_view path, const WallpaperFavorite& theme) {
+void ConfigService::rememberWallpaperTheme(std::string_view path, ThemeMode mode, const WallpaperFavorite& theme) {
   if (m_overridesPath.empty() || !m_config.wallpaper.rememberTheme) {
     return;
   }
@@ -2716,22 +2761,28 @@ void ConfigService::rememberWallpaperTheme(std::string_view path, const Wallpape
   WallpaperFavorite remembered = theme;
   remembered.path = normalized;
   remembered.configuredPath.clear(); // Memory entries are always written with absolute paths.
+  remembered.themeMode = mode;
   // Nothing worth restoring (no palette source and no scheme) — drop any stale entry instead.
   if (!remembered.paletteSource.has_value() && remembered.builtinPalette.empty() && remembered.wallpaperScheme.empty()
       && remembered.communityPalette.empty() && remembered.customPalette.empty()) {
-    if (m_wallpaperThemeMemory.erase(normalized) == 0) {
+    const auto outer = m_wallpaperThemeMemory.find(normalized);
+    if (outer == m_wallpaperThemeMemory.end() || outer->second.erase(mode) == 0) {
       return;
+    }
+    if (outer->second.empty()) {
+      m_wallpaperThemeMemory.erase(outer);
     }
     syncWallpaperThemeMemoryToOverridesTable();
     (void)writeOverridesToFile();
     return;
   }
 
-  const auto it = m_wallpaperThemeMemory.find(normalized);
-  if (it != m_wallpaperThemeMemory.end() && it->second == remembered) {
+  auto& modes = m_wallpaperThemeMemory[normalized];
+  const auto it = modes.find(mode);
+  if (it != modes.end() && it->second == remembered) {
     return;
   }
-  m_wallpaperThemeMemory[normalized] = std::move(remembered);
+  modes[mode] = std::move(remembered);
 
   syncWallpaperThemeMemoryToOverridesTable();
   if (!writeOverridesToFile()) {

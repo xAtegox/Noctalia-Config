@@ -242,8 +242,8 @@ namespace {
     std::filesystem::remove_all(root);
   }
 
-  // Local patch: a per-wallpaper palette preset is remembered and restored, unless the wallpaper is
-  // starred (the favorite wins) or remembering is turned off.
+  // Local patch: a per-wallpaper, per-mode palette preset is remembered and restored, unless the
+  // wallpaper is starred (the favorite wins) or remembering is turned off.
   void checkWallpaperThemeMemory() {
     const std::filesystem::path root =
         std::filesystem::temp_directory_path() / ("noctalia-wallpaper-memory-" + std::to_string(::getpid()));
@@ -255,39 +255,50 @@ namespace {
     ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
     ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
 
-    WallpaperFavorite preset;
-    preset.themeMode = ThemeMode::Light;
-    preset.paletteSource = PaletteSource::Builtin;
-    preset.builtinPalette = "Noctalia";
+    WallpaperFavorite dark;
+    dark.paletteSource = PaletteSource::Builtin;
+    dark.builtinPalette = "Noctalia";
+    WallpaperFavorite light;
+    light.paletteSource = PaletteSource::Custom;
+    light.customPalette = "Pywal";
 
     {
       ConfigService config;
       TEST_CHECK(config.config().wallpaper.rememberTheme);
-      config.rememberWallpaperTheme("/tmp/memory.png", preset);
-      // A second entry that is never starred, to test the disabled case below.
-      config.rememberWallpaperTheme("/tmp/keep.png", preset);
+      config.rememberWallpaperTheme("/tmp/memory.png", ThemeMode::Dark, dark);
+      config.rememberWallpaperTheme("/tmp/memory.png", ThemeMode::Light, light);
+      // A single-mode entry that is never starred, to test the fallback and disabled cases below.
+      config.rememberWallpaperTheme("/tmp/keep.png", ThemeMode::Dark, dark);
 
-      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
-      TEST_CHECK(remembered != nullptr);
-      if (remembered != nullptr) {
-        TEST_CHECK(remembered->themeMode == ThemeMode::Light);
-        TEST_CHECK(remembered->paletteSource == PaletteSource::Builtin);
-        TEST_CHECK(remembered->builtinPalette == "Noctalia");
-      }
-      // No favorite here, so `wallpaperTheme` falls back to the remembered preset.
-      TEST_CHECK(config.wallpaperTheme("/tmp/memory.png") != nullptr);
+      const WallpaperFavorite* rememberedDark =
+          config.rememberedWallpaperTheme("/tmp/memory.png", ThemeMode::Dark);
+      TEST_CHECK(rememberedDark != nullptr && rememberedDark->builtinPalette == "Noctalia");
+      const WallpaperFavorite* rememberedLight =
+          config.rememberedWallpaperTheme("/tmp/memory.png", ThemeMode::Light);
+      TEST_CHECK(
+          rememberedLight != nullptr && rememberedLight->paletteSource == PaletteSource::Custom
+          && rememberedLight->customPalette == "Pywal"
+      );
+      // A single-mode entry is used for the other mode too.
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/keep.png", ThemeMode::Light) != nullptr);
+      // No favorite here, so `wallpaperTheme` returns the mode's remembered preset.
+      TEST_CHECK(config.wallpaperTheme("/tmp/memory.png", ThemeMode::Light) != nullptr);
     }
 
-    // Survives a reload (persisted under [[wallpaper.theme_memory]]).
+    // Survives a reload (one [[wallpaper.theme_memory]] entry per mode).
     {
       ConfigService config;
-      const WallpaperFavorite* remembered = config.rememberedWallpaperTheme("/tmp/memory.png");
-      TEST_CHECK(remembered != nullptr && remembered->builtinPalette == "Noctalia");
-      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
+      const WallpaperFavorite* rememberedDark =
+          config.rememberedWallpaperTheme("/tmp/memory.png", ThemeMode::Dark);
+      const WallpaperFavorite* rememberedLight =
+          config.rememberedWallpaperTheme("/tmp/memory.png", ThemeMode::Light);
+      TEST_CHECK(rememberedDark != nullptr && rememberedDark->builtinPalette == "Noctalia");
+      TEST_CHECK(rememberedLight != nullptr && rememberedLight->customPalette == "Pywal");
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png", ThemeMode::Dark) == nullptr);
 
       // Starring wins over the remembered preset: the favorite (no preset) is what gets applied.
       config.addWallpaperFavorite("/tmp/memory.png");
-      const WallpaperFavorite* starred = config.wallpaperTheme("/tmp/memory.png");
+      const WallpaperFavorite* starred = config.wallpaperTheme("/tmp/memory.png", ThemeMode::Light);
       TEST_CHECK(starred != nullptr && !starred->themeMode.has_value());
     }
 
@@ -299,11 +310,54 @@ namespace {
     {
       ConfigService config;
       TEST_CHECK(!config.config().wallpaper.rememberTheme);
-      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/keep.png") == nullptr);
-      TEST_CHECK(config.wallpaperTheme("/tmp/keep.png") == nullptr);
-      config.rememberWallpaperTheme("/tmp/other.png", preset);
-      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png") == nullptr);
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/keep.png", ThemeMode::Dark) == nullptr);
+      TEST_CHECK(config.wallpaperTheme("/tmp/keep.png", ThemeMode::Dark) == nullptr);
+      config.rememberWallpaperTheme("/tmp/other.png", ThemeMode::Dark, dark);
+      TEST_CHECK(config.rememberedWallpaperTheme("/tmp/other.png", ThemeMode::Dark) == nullptr);
     }
+
+    ::unsetenv("NOCTALIA_CONFIG_HOME");
+    ::unsetenv("NOCTALIA_STATE_HOME");
+    ::unsetenv("NOCTALIA_DATA_HOME");
+    std::filesystem::remove_all(root);
+  }
+
+  // Flipping the mode applies the active wallpaper's remembered Custom palette for the new mode.
+  void checkModeFlipMemory() {
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() / ("noctalia-wallpaper-modeflip-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "config" / "noctalia");
+    std::filesystem::create_directories(root / "state" / "noctalia");
+    std::filesystem::create_directories(root / "data");
+    ::setenv("NOCTALIA_CONFIG_HOME", (root / "config").c_str(), 1);
+    ::setenv("NOCTALIA_STATE_HOME", (root / "state").c_str(), 1);
+    ::setenv("NOCTALIA_DATA_HOME", (root / "data").c_str(), 1);
+
+    WallpaperFavorite darkCustom;
+    darkCustom.paletteSource = PaletteSource::Custom;
+    darkCustom.customPalette = "DarkPal";
+    WallpaperFavorite lightCustom;
+    lightCustom.paletteSource = PaletteSource::Custom;
+    lightCustom.customPalette = "LightPal";
+
+    ConfigService config;
+    config.rememberWallpaperTheme("/tmp/mf.png", ThemeMode::Dark, darkCustom);
+    config.rememberWallpaperTheme("/tmp/mf.png", ThemeMode::Light, lightCustom);
+    // A wallpaper with only a dark entry; a light flip must not change the palette.
+    config.rememberWallpaperTheme("/tmp/df.png", ThemeMode::Dark, darkCustom);
+
+    config.setWallpaperPath(std::nullopt, "/tmp/mf.png");
+    config.setThemeMode(ThemeMode::Light);
+    TEST_CHECK(config.config().theme.source == PaletteSource::Custom);
+    TEST_CHECK(config.config().theme.customPalette == "LightPal");
+    config.setThemeMode(ThemeMode::Dark);
+    TEST_CHECK(config.config().theme.customPalette == "DarkPal");
+
+    config.setWallpaperPath(std::nullopt, "/tmp/df.png");
+    config.setThemeMode(ThemeMode::Light);
+    // Exact-mode match only: no light entry, so the palette is left as-is.
+    TEST_CHECK(config.config().theme.customPalette == "DarkPal");
 
     ::unsetenv("NOCTALIA_CONFIG_HOME");
     ::unsetenv("NOCTALIA_STATE_HOME");
@@ -323,6 +377,7 @@ int main(int argc, char** argv) {
   checkFavoriteThemeModeOverride();
   checkFavoriteKeepsConfiguredPathOnSave();
   checkWallpaperThemeMemory();
+  checkModeFlipMemory();
 
   return 0;
 }

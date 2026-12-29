@@ -501,11 +501,11 @@ disk_poll_seconds = 30
 gpu_vram_activity_threshold = 70
 
 [theme]
-builtin = "template"
+builtin = "Ayu"
 community_palette = "Oxocarbon"
 custom_palette = "Pywal"
 mode = "dark"
-source = "builtin"
+source = "custom"
 wallpaper_scheme = "m3-tonal-spot"
 
     [theme.templates]
@@ -540,10 +540,22 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     theme_mode = "dark"
 
     [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorz"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Blue-Liliyes.jpg"
+    theme_mode = "light"
+
+    [[wallpaper.theme_memory]]
     custom_palette = "Pywal Colorthief"
     palette_source = "custom"
     path = "/home/atego/Pictures/wallpaper/Forest_Bridge.jpg"
     theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorz"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Forest_Bridge.jpg"
+    theme_mode = "light"
 
     [[wallpaper.theme_memory]]
     builtin_palette = "Ayu"
@@ -560,8 +572,20 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     [[wallpaper.theme_memory]]
     custom_palette = "Pywal Haishoku"
     palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Next_Heir.jpg"
+    theme_mode = "light"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Haishoku"
+    palette_source = "custom"
     path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
     theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorthief"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Night_Mount_Fuji.jpg"
+    theme_mode = "light"
 
     [[wallpaper.theme_memory]]
     custom_palette = "Pywal"
@@ -570,10 +594,22 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     theme_mode = "dark"
 
     [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Haishoku"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/Snowy Vilage.jpg"
+    theme_mode = "light"
+
+    [[wallpaper.theme_memory]]
     custom_palette = "Pywal"
     palette_source = "custom"
     path = "/home/atego/Pictures/wallpaper/budha-birds.jpg"
     theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorthief"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/budha-birds.jpg"
+    theme_mode = "light"
 
     [[wallpaper.theme_memory]]
     custom_palette = "Pywal"
@@ -582,10 +618,22 @@ transition = [ "crt", "diamond", "disc", "fade", "golden", "honeycomb", "melt", 
     theme_mode = "dark"
 
     [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorz"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/lingyintemple.jpg"
+    theme_mode = "light"
+
+    [[wallpaper.theme_memory]]
     custom_palette = "Pywal Haishoku"
     palette_source = "custom"
     path = "/home/atego/Pictures/wallpaper/seagul.jpg"
     theme_mode = "dark"
+
+    [[wallpaper.theme_memory]]
+    custom_palette = "Pywal Colorz"
+    palette_source = "custom"
+    path = "/home/atego/Pictures/wallpaper/seagul.jpg"
+    theme_mode = "light"
 
 [widget.bluetooth.actions]
 middle = "exec kitty bluetui"

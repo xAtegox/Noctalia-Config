@@ -778,7 +778,7 @@ void WallpaperPanel::create() {
             if (m_syncingThemeControls || m_config == nullptr) {
               return;
             }
-            applyThemeFromControls();
+            applyThemeModeChange();
             rebindGrid();
             m_dirty = true;
             PanelManager::instance().refresh();
@@ -1426,7 +1426,8 @@ WallpaperFavorite WallpaperPanel::activeThemeSettings() const {
       (m_config != nullptr) ? wallpaperFavoriteFromTheme(m_config->config().theme) : WallpaperFavorite{};
   if (m_config != nullptr) {
     if (const std::string path = selectedWallpaperPath(); !path.empty()) {
-      if (const WallpaperFavorite* preset = m_config->wallpaperTheme(path); preset != nullptr) {
+      if (const WallpaperFavorite* preset = m_config->wallpaperTheme(path, m_config->config().theme.mode);
+          preset != nullptr) {
         theme = *preset;
       }
     }
@@ -1461,8 +1462,31 @@ void WallpaperPanel::applyThemeFromControls() {
     (void)m_config->setThemeColorScheme(*theme.paletteSource, paletteSelectionValue(theme));
   }
   if (!path.empty()) {
-    m_config->rememberWallpaperTheme(path, theme);
+    // Remember per mode, so a wallpaper can use a different (custom) palette in dark and light.
+    m_config->rememberWallpaperTheme(
+        path, theme.themeMode.value_or(m_config->config().theme.mode), theme
+    );
   }
+}
+
+void WallpaperPanel::applyThemeModeChange() {
+  if (m_config == nullptr || m_themeModeSegmented == nullptr) {
+    return;
+  }
+  const ThemeMode mode = themeModeFromSegmentIndex(m_themeModeSegmented->selectedIndex());
+  const std::string path = selectedWallpaperPath();
+
+  if (!path.empty() && m_config->isWallpaperFavorite(path)) {
+    // A favorite stores its own preset: update its mode and re-apply it.
+    m_config->setWallpaperFavoriteThemeMode(path, mode);
+    applyWallpaperPath(path, m_config->wallpaperFavorite(path));
+    return;
+  }
+
+  // Change the global mode. setThemeMode() also restores this wallpaper's remembered Custom palette
+  // for the new mode, so refresh the controls to show the effective palette.
+  m_config->setThemeMode(mode);
+  syncThemeControls();
 }
 
 void WallpaperPanel::syncThemeControls() {
@@ -1474,10 +1498,9 @@ void WallpaperPanel::syncThemeControls() {
 
   m_syncingThemeControls = true;
 
-  // A favorite without a stored mode keeps the global mode, so show that.
-  m_themeModeSegmented->setSelectedIndex(
-      themeModeSegmentIndex(themeSettings.themeMode.value_or(m_config->config().theme.mode))
-  );
+  // The control always shows the live mode. A remembered/favorite preset must not drive it, or
+  // recording would land under the preset's mode instead of the mode the user is actually in.
+  m_themeModeSegmented->setSelectedIndex(themeModeSegmentIndex(m_config->config().theme.mode));
 
   if (m_paletteSourceSegmented != nullptr) {
     const std::size_t sourceIndex =
@@ -1640,7 +1663,7 @@ const WallpaperFavorite* WallpaperPanel::themeToApplyForPath(std::string_view pa
     return nullptr;
   }
   // A starred favorite preset, else a remembered per-wallpaper preset (nullptr when neither).
-  return m_config->wallpaperTheme(path);
+  return m_config->wallpaperTheme(path, m_config->config().theme.mode);
 }
 
 WallpaperFavorite WallpaperPanel::themeFromControls() const {

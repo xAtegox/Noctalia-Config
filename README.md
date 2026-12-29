@@ -89,11 +89,17 @@ re-picking them.
 
 - Selecting a wallpaper, then changing the **Theme** / **Colors** row (mode,
   palette source, palette), records that preset for the image.
+- Presets are remembered **per mode**: a wallpaper can use a different palette in
+  dark and light. Picking a palette records it for the current mode; selecting the
+  image again applies that mode's preset; and flipping dark/light on the current
+  wallpaper applies the new mode's remembered **custom** palette (other sources
+  regenerate or carry their own dark/light variant).
 - Selecting the image again re-applies it — from the grid, the shuffle/rotation
   automation, or IPC.
 - A starred favorite always wins over the remembered preset.
 - Presets live under `[[wallpaper.theme_memory]]` in `settings.toml` (same keys
-  as a `[[wallpaper.favorite]]`, always written with absolute paths). They are
+  as a `[[wallpaper.favorite]]`, plus `theme_mode`, always written with absolute
+  paths). Multiple entries per wallpaper carry the per-mode presets. They are
   app-managed; edit them by using the panel.
 - Off switch:
 

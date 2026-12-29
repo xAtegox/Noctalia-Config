@@ -668,7 +668,8 @@ void Wallpaper::applyResolvedWallpaper(const std::optional<std::string>& connect
   notifyKdePlasmaWallpaper(resolvedPath, connector.value_or(""), output);
 
   // Favorite preset or remembered per-wallpaper preset (local patch) to apply alongside the image.
-  if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(resolvedPath); favorite != nullptr) {
+  if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(resolvedPath, m_config->config().theme.mode);
+      favorite != nullptr) {
     if (connector.has_value()) {
       m_config->applyWallpaperSelection(connector, resolvedPath, favorite, {});
       return;
@@ -993,7 +994,8 @@ void Wallpaper::applyStartupAutomation(std::int64_t secondStamp) {
         continue;
       }
 
-      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked, m_config->config().theme.mode);
+           favorite != nullptr) {
         m_config->applyWallpaperSelection(output.connectorName, picked, favorite, {});
       } else {
         m_config->setWallpaperPath(output.connectorName, picked);
@@ -1033,7 +1035,8 @@ void Wallpaper::applyStartupAutomation(std::int64_t secondStamp) {
           for (const auto& connector : connectors) {
             m_pendingStartupChanges.push_back({.path = picked, .connector = connector});
           }
-          if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+          if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked, m_config->config().theme.mode);
+           favorite != nullptr) {
             m_config->applyWallpaperSelection(std::nullopt, picked, favorite, connectors);
           } else {
             for (const auto& connector : connectors) {
@@ -1101,7 +1104,8 @@ void Wallpaper::runAutomation(std::int64_t secondStamp) {
       if (picked.empty() || picked == currentPath) {
         continue;
       }
-      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+      if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked, m_config->config().theme.mode);
+           favorite != nullptr) {
         m_config->applyWallpaperSelection(inst->connectorName, picked, favorite, {});
       } else {
         m_config->setWallpaperPath(inst->connectorName, picked);
@@ -1117,7 +1121,8 @@ void Wallpaper::runAutomation(std::int64_t secondStamp) {
       const std::string picked =
           pickAutomationWallpaperPath(automation, std::move(candidates), currentDefault, kGlobalShuffleScope, dir);
       if (!picked.empty()) {
-        if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked); favorite != nullptr) {
+        if (const WallpaperFavorite* favorite = m_config->wallpaperTheme(picked, m_config->config().theme.mode);
+           favorite != nullptr) {
           std::vector<std::string> connectors;
           connectors.reserve(m_instances.size());
           for (const auto& inst : m_instances) {

@@ -174,11 +174,16 @@ with, so switching back to an image restores its colors without re-picking them.
 
 - Select a wallpaper, then set the **Theme** / **Colors** row (mode, palette source, and
   palette). The choice is stored for that image.
+- Presets are remembered **per mode**: a wallpaper can use a different palette in dark and
+  light. Picking a palette records it for the current mode; selecting the image again
+  applies that mode's preset; and flipping dark/light on the current wallpaper applies the
+  new mode's remembered **custom** palette (other sources regenerate or carry their own
+  dark/light variant).
 - Selecting the image again — from the grid, the shuffle/rotation, or IPC — re-applies it.
 - A starred favorite always wins over the remembered preset; hitting the star keeps using
   the favorite's own preset instead.
-- Presets are stored per wallpaper path under `[[wallpaper.theme_memory]]` in
-  `settings.toml` (written with absolute paths, same keys as a favorite).
+- Presets are stored per wallpaper path and mode under `[[wallpaper.theme_memory]]` in
+  `settings.toml` (written with absolute paths, same keys as a favorite plus `theme_mode`).
 - Turn the feature off with `[wallpaper] remember_theme = false`. Existing entries are then
   ignored and no new ones are recorded, but they are not deleted.
 
